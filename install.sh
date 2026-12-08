@@ -184,7 +184,7 @@ ARCH_PKGS=(
     "cliphist" "jq" "socat" "inotify-tools" "pamixer" "brightnessctl" "acpi" "iw"
     "bluez" "bluez-utils" "libnotify" "networkmanager" "lm_sensors" "bc" 
     "pipewire" "wireplumber" "pipewire-pulse" "pipewire-alsa" "pipewire-jack" "libpulse" "python"
-    "imagemagick" "wget" "file" "git" "github-cli" "psmisc" "base-devel" "rust"
+    "rsync" "openssh" "bubblewrap" "python-yaml" "python-tomlkit" "imagemagick" "wget" "file" "git" "github-cli" "psmisc" "base-devel" "rust"
     "matugen-bin" "ffmpeg" "fastfetch" "quickshell-git" "unzip" "python-websockets" "qt6-websockets"
     "grim" "playerctl" "satty" "yq" "xdg-desktop-portal-gtk" "slurp" "mpvpaper"
     "wmctrl" "power-profiles-daemon" "easyeffects" "swayosd-git" "nautilus" "lsp-plugins" "hyprpolkitagent"
@@ -1478,6 +1478,10 @@ else
     fi
     
 fi
+
+# Always restore Codex sync/setup/delegation tools, including updates without config changes.
+# First installation attempts pull; VPS failure does not stop installation.
+bash "$REPO_DIR/scripts/install_codex_sync.sh" || exit 1
 
 # --- 4.4 Build and deploy Hyprland Session Reloader ---
 echo -e "\n${C_CYAN}[ INFO ]${RESET} Building and installing Hyprland Session Reloader..."
