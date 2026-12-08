@@ -1,0 +1,589 @@
+#!/usr/bin/env python3
+"""Manual Codex history, instructions, skill and agent exchange over rsync/SSH."""
+import argparse
+import base64
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+ROOTS = ('sessions', 'archived_sessions')
+
+
+def log(message):
+    print(f'[codex-sync] {message}', flush=True)
+
+
+def run(args, **kwargs):
+    return subprocess.run(args, check=True, timeout=120, **kwargs)
+
+
+def atomic(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        temporary = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def read_rollout(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('not a regular file')
+    before = path.stat()
+    data = path.read_bytes()
+    if path.stat().st_mtime_ns != before.st_mtime_ns or len(data) != before.st_size:
+        raise ValueError('file changed while reading')
+    if not data.endswith(b'\n'):
+        raise ValueError('incomplete last JSONL record')
+    rows = [json.loads(line) for line in data.splitlines()]
+    if not rows or rows[0].get('type') != 'session_meta':
+        raise ValueError('missing session_meta')
+    tid = str(uuid.UUID(rows[0]['payload']['id']))
+    if rows[0]['payload'].get('history_mode') == 'paginated':
+        ordinals = [r.get('ordinal') for r in rows]
+        if any(type(n) is not int for n in ordinals) or any(b <= a for a, b in zip(ordinals, ordinals[1:])):
+            raise ValueError('invalid paginated rollout ordinals')
+    return tid, data
+
+
+@contextlib.contextmanager
+def thread_lock(home, tid):
+    directory = home / 'thread-writer-locks'
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (directory / f'{tid}.lock').open('a') as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def rollouts(home):
+    for root in ROOTS:
+        directory = home / root
+        if directory.is_symlink():
+            raise ValueError(f'Symlink directory refused: {directory}')
+        if directory.exists():
+            for path in sorted(directory.rglob('rollout-*.jsonl')):
+                if any((home / parent).is_symlink() for parent in path.relative_to(home).parents):
+                    continue
+                yield path
+
+
+def snapshot(home, objects):
+    saved = skipped = 0
+    for path in rollouts(home):
+        try:
+            tid = str(uuid.UUID(path.stem[-36:]))
+            with thread_lock(home, tid) as available:
+                if not available:
+                    log(f'Активный сеанс пропущен: {tid}')
+                    skipped += 1
+                    continue
+                actual, data = read_rollout(path)
+                if actual != tid:
+                    raise ValueError('filename/session id mismatch')
+                digest = hashlib.sha256(data).hexdigest()
+                target = objects / path.relative_to(home) / (digest + '.jsonl')
+                if not target.exists():
+                    atomic(target, data)
+                    saved += 1
+        except (ValueError, KeyError, OSError) as exc:
+            log(f'Пропущен {path.name}: {exc}')
+            skipped += 1
+    return saved, skipped
+
+
+def versions(objects):
+    for root in ROOTS:
+        for path in sorted((objects / root).rglob('*.jsonl')):
+            rel = path.relative_to(objects)
+            if len(rel.parts) < 3 or not re.fullmatch(r'[0-9a-f]{64}\.jsonl', path.name):
+                continue
+            original = Path(*rel.parts[:-1])
+            if not original.name.startswith('rollout-') or original.suffix != '.jsonl':
+                continue
+            if path.is_symlink() or any(p.is_symlink() for p in path.parents):
+                continue
+            try:
+                tid, data = read_rollout(path)
+                if hashlib.sha256(data).hexdigest() != path.stem:
+                    raise ValueError('checksum mismatch')
+                if str(uuid.UUID(original.stem[-36:])) != tid:
+                    raise ValueError('filename/session id mismatch')
+                yield tid, original, data
+            except (ValueError, KeyError, OSError) as exc:
+                log(f'Некорректный объект {rel}: {exc}')
+
+
+def import_objects(home, objects, conflicts):
+    grouped = {}
+    for tid, rel, data in versions(objects):
+        grouped.setdefault(tid, []).append((rel, data))
+    local = {}
+    for path in rollouts(home):
+        try:
+            tid = str(uuid.UUID(path.stem[-36:]))
+            local.setdefault(tid, []).append(path)
+        except ValueError:
+            pass
+    changed = conflict_count = skipped = 0
+    for tid, incoming in grouped.items():
+        with thread_lock(home, tid) as available:
+            if not available:
+                skipped += 1
+                continue
+            existing = local.get(tid, [])
+            # Never guess when the local storage already has duplicate IDs.
+            if len(existing) > 1:
+                log(f'Несколько локальных файлов для {tid}; импорт отложен')
+                skipped += 1
+                continue
+            try:
+                current = read_rollout(existing[0])[1] if existing else None
+            except (ValueError, KeyError, OSError) as exc:
+                log(f'Импорт {tid} отложен: {exc}')
+                skipped += 1
+                continue
+            # Pick the longest append-only continuation. Divergence is never merged.
+            candidates = sorted(incoming, key=lambda x: (-len(x[1]), str(x[0]), hashlib.sha256(x[1]).hexdigest()))
+            chosen_rel, chosen = candidates[0]
+            divergent = [d for _, d in candidates if not (chosen.startswith(d) or d.startswith(chosen))]
+            if current is not None:
+                if chosen.startswith(current):
+                    pass
+                elif current.startswith(chosen):
+                    chosen = current
+                else:
+                    divergent.append(chosen)
+                    chosen = current
+            if divergent:
+                # Preserve every version outside Codex's scanner (same UUID).
+                for data in {d for _, d in incoming} | ({current} if current else set()):
+                    atomic(conflicts / tid / (hashlib.sha256(data).hexdigest() + '.jsonl'), data)
+                conflict_count += 1
+                log(f'КОНФЛИКТ {tid}: обе версии сохранены в {conflicts / tid}')
+            if current == chosen:
+                continue
+            target = existing[0] if existing else home / chosen_rel
+            if target.is_symlink() or any((home / parent).is_symlink() for parent in target.relative_to(home).parents):
+                log(f'Импорт {tid} отложен: символьная ссылка в локальном пути')
+                skipped += 1
+                continue
+            atomic(target, chosen)
+            changed += 1
+    return changed, conflict_count, skipped
+
+
+def repair_index(home):
+    """Use Codex's own scan-and-repair API; never edit SQLite or active rollouts."""
+    if not shutil.which('codex'):
+        log('Индекс: codex не найден; выполните codex resume --all после установки CLI')
+        return False
+    with tempfile.TemporaryFile() as errors:
+        proc = subprocess.Popen(['codex', 'app-server', '--stdio'], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=errors, start_new_session=True,
+                                env={**os.environ, 'CODEX_HOME': str(home)})
+        selector = selectors.DefaultSelector()
+        selector.register(proc.stdout, selectors.EVENT_READ)
+        buffer = b''
+        def send(obj):
+            proc.stdin.write((json.dumps(obj) + '\n').encode())
+            proc.stdin.flush()
+        def response(request_id):
+            nonlocal buffer
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                while b'\n' in buffer:
+                    line, buffer = buffer.split(b'\n', 1)
+                    obj = json.loads(line)
+                    if obj.get('id') == request_id:
+                        if 'error' in obj:
+                            raise ValueError(str(obj['error']))
+                        return obj['result']
+                if selector.select(timeout=1):
+                    chunk = os.read(proc.stdout.fileno(), 65536)
+                    if not chunk:
+                        raise ValueError('app-server closed stdout')
+                    buffer += chunk
+            raise TimeoutError('index repair timed out')
+        try:
+            send({'id': 1, 'method': 'initialize', 'params': {'clientInfo': {'name': 'codex-sync', 'version': '1'}}})
+            response(1)
+            send({'method': 'initialized'})
+            request_id = 1
+            for archived in (False, True):
+                cursor = None
+                while True:
+                    request_id += 1
+                    send({'id': request_id, 'method': 'thread/list', 'params': {
+                        'archived': archived, 'modelProviders': [], 'limit': 100,
+                        'cursor': cursor, 'useStateDbOnly': False}})
+                    result = response(request_id)
+                    cursor = result.get('nextCursor')
+                    if not cursor:
+                        break
+            log('Локальный индекс проверен средствами Codex')
+            return True
+        except (ValueError, OSError, TimeoutError) as exc:
+            log(f'Индекс: {exc}; файлы сохранены, повторите pull или codex resume --all')
+            return False
+        finally:
+            selector.close()
+            proc.stdin.close()
+            # This private stdio server must not survive the manual command.
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+
+
+# Shared instructions use immutable revisions with explicit parents. Local state
+# records the last agreed revision(s), so concurrent edits never use timestamps.
+INITIAL_INSTRUCTIONS = b'<!-- Add your global Codex instructions here. Managed locally; sync with codex-sync. -->\n'
+
+
+def shared_path(key, home):
+    parts = key.split('/')
+    if key == 'codex/AGENTS.md':
+        return home / 'AGENTS.md'
+    if len(parts) >= 3 and parts[:2] == ['codex', 'agents']:
+        return home.joinpath(*parts[1:])
+    if len(parts) >= 2 and parts[0] == 'skills':
+        return Path.home().joinpath('.agents', *parts)
+    raise ValueError(f'Unsupported shared path: {key}')
+
+
+def allowed_shared(key):
+    parts = key.split('/')
+    if any(not p or p in ('.', '..') or p.startswith('.') or '\\' in p for p in parts):
+        return False
+    if not (key == 'codex/AGENTS.md' or key.startswith('codex/agents/') or key.startswith('skills/')):
+        return False
+    blocked = {'node_modules', '__pycache__', 'venv', 'auth.json', 'config.toml',
+               'credentials', 'credentials.json', 'token', 'tokens', 'password', 'secrets',
+               'id_rsa', 'id_ed25519', 'id_ed25519_vps'}
+    if any(p.lower() in blocked or re.match(r'^(secret|credentials|auth|tokens?)[._-]', p.lower()) for p in parts):
+        return False
+    return Path(parts[-1]).suffix.lower() not in {'.key', '.pem', '.p12', '.pfx', '.env', '.sqlite', '.db', '.pyc'}
+
+
+def contains_secret(data):
+    text = data.decode('utf-8', errors='ignore')
+    if re.search(r'-----BEGIN (?:[A-Z0-9 ]*PRIVATE KEY|OPENSSH PRIVATE KEY)-----|\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[A-Z0-9]{16})', text):
+        return True
+    # Refuse literal credential assignments; environment references and
+    # placeholders belong in portable agent/skill configuration instead.
+    for match in re.finditer(r'''(?im)["']?\b(?:api[_-]?key|token|access[_-]?token|refresh[_-]?token|password|client[_-]?secret|secret[_-]?key|aws_secret_access_key)["']?\s*[:=]\s*["']?([^\s"',;}]+)''', text):
+        value = match[1]
+        if not (value.startswith(('$', '<', 'YOUR_', 'os.', 'env', 'process.env')) or value in ('...', 'None', 'null', '')):
+            return True
+    return False
+
+
+def fingerprint(data, executable):
+    return hashlib.sha256(bytes([bool(executable)]) + data).hexdigest()
+
+
+def read_shared(path):
+    if path.is_symlink() or any(p.is_symlink() for p in path.parents):
+        raise ValueError('symbolic link refused')
+    before = path.stat()
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError('not a regular file')
+    data = path.read_bytes()
+    after = path.stat()
+    if (before.st_mtime_ns, before.st_size, before.st_ino) != (after.st_mtime_ns, after.st_size, after.st_ino):
+        raise ValueError('file changed while reading')
+    if contains_secret(data):
+        raise ValueError('possible secret; excluded')
+    return data, bool(before.st_mode & 0o111)
+
+
+def local_shared(home):
+    roots = [('codex/AGENTS.md', home/'AGENTS.md'), ('codex/agents', home/'agents'),
+             ('skills', Path.home()/'.agents/skills')]
+    result = {}
+    for prefix, root in roots:
+        if root.is_symlink():
+            log(f'Пропущена символьная ссылка: {root}')
+            continue
+        paths = [root] if prefix == 'codex/AGENTS.md' else sorted(root.rglob('*'))
+        for path in paths:
+            if not path.is_file() and not path.is_symlink():
+                continue
+            key = prefix if prefix == 'codex/AGENTS.md' else prefix + '/' + path.relative_to(root).as_posix()
+            if not allowed_shared(key):
+                continue
+            try:
+                value = read_shared(path)
+                if key == 'codex/AGENTS.md' and value[0] == INITIAL_INSTRUCTIONS:
+                    continue  # An untouched fallback is not a user revision.
+                result[key] = value
+            except (OSError, ValueError) as exc:
+                result[key] = None  # Do not replace an unreadable/secret local file.
+                log(f'Пропущен {key}: {exc}')
+    return result
+
+
+def shared_records(objects):
+    records = {}
+    for path in sorted((objects/'shared').glob('*.json')):
+        try:
+            raw, _ = read_shared(path)
+            rid = hashlib.sha256(raw).hexdigest()
+            record = json.loads(raw)
+            key = record['path']
+            parents = record['parents']
+            if (path.stem != rid or record['version'] != 1 or not allowed_shared(key)
+                    or type(record['executable']) is not bool or not isinstance(parents, list)
+                    or any(not isinstance(p, str) or not re.fullmatch('[a-f0-9]{64}', p) for p in parents)):
+                raise ValueError('invalid revision')
+            data = base64.b64decode(record['data'], validate=True)
+            if contains_secret(data):
+                raise ValueError('possible secret; excluded')
+            records.setdefault(key, {})[rid] = (data, record['executable'], parents)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            log(f'Пропущена ревизия {path.name}: {exc}')
+    return records
+
+
+def revision_heads(records):
+    parents = {p for _, _, ps in records.values() for p in ps}
+    if not parents.issubset(records):
+        raise ValueError('missing parent revision; retry synchronization')
+    return sorted(set(records) - parents)
+
+
+def reconcile_shared(home, objects, state_file, outgoing, command):
+    state = json.loads(state_file.read_text()) if state_file.exists() else {'version': 1, 'files': {}}
+    local = local_shared(home)
+    records = shared_records(objects)
+    changed = published = problems = 0
+    for key in sorted(set(local) | set(records)):
+        path = shared_path(key, home)
+        previous = state['files'].get(key, {})
+        versions = records.get(key, {}).copy()
+        if key in local and local[key] is None:
+            problems += 1
+            continue
+        current = local.get(key)
+        signature = fingerprint(*current) if current else None
+        try:
+            heads = revision_heads(versions)
+            base = previous.get('fingerprint')
+            pending = previous.get('conflict')
+            known = {fingerprint(*versions[r][:2]) for r in heads}
+            ancestors = set(heads)
+            queue = list(heads)
+            while queue:
+                for parent in versions[queue.pop()][2]:
+                    if parent not in ancestors:
+                        ancestors.add(parent)
+                        queue.append(parent)
+            adopted_resolution = bool(pending and signature == pending['local'] and len(known) == 1
+                                      and set(pending['heads']).issubset(ancestors)
+                                      and any(fingerprint(*versions[r][:2]) == signature for r in ancestors))
+            # A changed working file after a reported conflict explicitly resolves
+            # the observed heads. New, unseen concurrent heads still conflict.
+            resolving = bool(pending and signature and signature != pending['local'])
+            if command != 'pull' and current and not adopted_resolution and (signature != base or resolving) and (signature not in known or resolving):
+                parents = set(previous.get('heads', []))
+                if resolving:
+                    parents.update(pending['heads'])
+                parents.intersection_update(versions)
+                record = {'version': 1, 'path': key, 'parents': sorted(parents),
+                          'executable': current[1], 'data': base64.b64encode(current[0]).decode('ascii')}
+                raw = json.dumps(record, sort_keys=True, separators=(',', ':')).encode()
+                rid = hashlib.sha256(raw).hexdigest()
+                if rid not in versions:
+                    atomic(outgoing/'shared'/(rid+'.json'), raw)
+                    published += 1
+                versions[rid] = (current[0], current[1], record['parents'])
+                heads = revision_heads(versions)
+            head_values = {fingerprint(*versions[r][:2]) for r in heads}
+            remote_changed = head_values != {base}
+            local_changed = current is not None and signature != base and not adopted_resolution
+            divergent = len(head_values) > 1 or (local_changed and remote_changed and head_values and signature not in head_values)
+            if divergent:
+                directory = state_file.parent/'shared-conflicts'/hashlib.sha256(key.encode()).hexdigest()
+                directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                atomic(directory/'path.txt', key.encode())
+                for data, mode in ([current] if current else []) + [versions[r][:2] for r in heads]:
+                    atomic(directory/(fingerprint(data, mode)+'.version'), data)
+                updated = dict(previous)
+                # Preserve the original observation until a pending manual edit
+                # can actually be published by push/two-way sync.
+                if command != 'pull' or not resolving:
+                    updated['conflict'] = {'local': signature, 'heads': heads}
+                state['files'][key] = updated
+                log(f'КОНФЛИКТ {key}: рабочий файл сохранён, варианты: {directory}; отредактируйте рабочий файл и выполните push')
+                problems += 1
+                continue
+            if not heads:
+                continue
+            target_data, target_mode, _ = versions[heads[0]]
+            target_signature = fingerprint(target_data, target_mode)
+            if current is None or signature != target_signature:
+                if command == 'push':
+                    log(f'{key}: на сервере другая версия; выполните pull')
+                    continue
+                if local_changed:
+                    continue  # Only the working copy changed; pull cannot publish it.
+                # Re-read immediately before replacing to avoid clobbering an editor.
+                if current is not None and read_shared(path) != current:
+                    log(f'{key}: изменён во время синхронизации, импорт отложен')
+                    problems += 1
+                    continue
+                if path.is_symlink() or any(p.is_symlink() for p in path.parents):
+                    raise ValueError('symbolic link refused')
+                if current is None and path.exists() and path.read_bytes() != INITIAL_INSTRUCTIONS:
+                    raise ValueError('local file appeared during synchronization')
+                atomic(path, target_data)
+                os.chmod(path, 0o700 if target_mode else 0o600)
+                changed += 1
+            state['files'][key] = {'fingerprint': target_signature, 'heads': heads}
+        except (ValueError, OSError) as exc:
+            problems += 1
+            log(f'{key}: {exc}')
+    log(f'Инструкции/навыки/агенты: импортировано {changed}, новых ревизий {published}, конфликтов/ошибок {problems}')
+    return state, problems
+
+
+def seed_shared(home):
+    # Used only on initial installation, after attempting a server pull.
+    success = True
+    for directory in (home, home/'agents', Path.home()/'.agents/skills'):
+        try:
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        except OSError as exc:
+            success = False
+            log(f'Начальная папка {directory}: {exc}')
+    path = home/'AGENTS.md'
+    try:
+        # Exclusive creation preserves instructions and even dangling symlinks.
+        with path.open('xb') as f:
+            f.write(INITIAL_INSTRUCTIONS)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        success = False
+        log(f'Начальные инструкции {path}: {exc}')
+    return success
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Ручная синхронизация диалогов, AGENTS.md, навыков и агентов Codex через rsync/SSH. Без удаления файлов.')
+    parser.add_argument('command', nargs='?', choices=['push', 'pull', 'status'], help='без команды: pull + push; status: доступность и сравнение без импорта')
+    parser.add_argument('--bootstrap', action='store_true', help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    os.umask(0o077)
+    config_path = Path(os.environ.get('CODEX_SYNC_CONFIG', str(Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home()/'.config'))) / 'codex-sync/config.json')))
+    config = json.loads(config_path.read_text()) if config_path.exists() else {}
+    host = os.environ.get('CODEX_SYNC_HOST', config.get('host', 'v-ssh-ext'))
+    remote = os.environ.get('CODEX_SYNC_REMOTE_DIR', config.get('remote_dir', '.local/share/codex-sync'))
+    # Deliberately restricted shell-safe path relative to the SSH user's home.
+    if not re.fullmatch(r'[A-Za-z0-9_.@-]+', host) or host.startswith('-'):
+        raise ValueError('host должен быть SSH alias из ~/.ssh/config')
+    if not re.fullmatch(r'[A-Za-z0-9_./-]+', remote) or remote.startswith(('/', '-')) or any(x in ('', '.', '..') for x in remote.split('/')):
+        raise ValueError('remote_dir должен быть безопасным относительным путём без ..')
+    home = Path(os.environ.get('CODEX_HOME', str(Path.home()/'.codex'))).absolute()
+    state = Path(os.environ.get('XDG_STATE_HOME', str(Path.home()/'.local/state'))) / 'codex-sync'
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (state/'sync.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log('Синхронизация уже выполняется')
+            return 1
+        ssh = ['ssh', '-p', '1488', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ConnectionAttempts=1', '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=2']
+        transport = shlex.join(ssh)
+        context_id = hashlib.sha256(json.dumps([host, remote, str(home), str(Path.home())]).encode()).hexdigest()
+        context = state/'contexts'/context_id
+        objects = context/'objects'
+        objects.mkdir(parents=True, exist_ok=True, mode=0o700)
+        shared_state_file = context/'shared-state.json'
+        marker = context/'initialized'
+        def synchronize(command):
+            for dependency in ('rsync', 'ssh'):
+                if not shutil.which(dependency):
+                    raise ValueError(f'Нет {dependency}; установите: sudo pacman -S rsync openssh python')
+            if command == 'status':
+                run(ssh + [host, f'command -v rsync >/dev/null && test -d {remote}/objects'])
+                log(f'Сервер доступен: {host}:1488/{remote}')
+                saved, skipped = snapshot(home, objects)
+                log(f'Локальных новых версий: {saved}; пропущено: {skipped}')
+                log(f'Локальных файлов инструкций/навыков/агентов: {len(local_shared(home))}')
+                for source, target in [(f'{host}:{remote}/objects/', str(objects)+'/'), (str(objects)+'/', f'{host}:{remote}/objects/')]:
+                    run(['rsync', '-rnic', '--ignore-existing', '--timeout=30', '-e', transport, source, target])
+                log('Сравнение завершено (список rsync выше: файлы, отсутствующие на другой стороне)')
+                return 0
+            run(ssh + [host, f'umask 077; command -v rsync >/dev/null && mkdir -p {remote}/objects && chmod 700 {remote} {remote}/objects'])
+            conflicts = state/'conflicts'
+            problems = 0
+            # Push also reads remote revisions to detect concurrent shared-file edits.
+            run(['rsync', '-rt', '--ignore-existing', '--no-links', '--chmod=D700,F600', '--timeout=30', '-e', transport, f'{host}:{remote}/objects/', str(objects)+'/'])
+            if command != 'push':
+                changed, problems, skipped = import_objects(home, objects, conflicts)
+                log(f'Получено/обновлено диалогов: {changed}; конфликтов: {problems}; отложено: {skipped}')
+                # Retry a prior interrupted repair even when no new objects arrived.
+                if any(True for _ in rollouts(home)):
+                    if not repair_index(home):
+                        problems += 1
+            with tempfile.TemporaryDirectory(prefix='codex-sync-shared-', dir=state) as directory:
+                outgoing = Path(directory)
+                shared_state, shared_problems = reconcile_shared(home, objects, shared_state_file, outgoing, command)
+                problems += shared_problems
+                if command != 'pull':
+                    saved, skipped = snapshot(home, objects)
+                    for source in (objects, outgoing):
+                        run(['rsync', '-rt', '--ignore-existing', '--no-links', '--chmod=D700,F600', '--timeout=30', '-e', transport, str(source)+'/', f'{host}:{remote}/objects/'])
+                    for path in (outgoing/'shared').glob('*.json'):
+                        atomic(objects/'shared'/path.name, path.read_bytes())
+                    log(f'Отправка завершена; новых версий диалогов: {saved}; пропущено: {skipped}')
+                atomic(shared_state_file, json.dumps(shared_state, sort_keys=True).encode())
+            return 2 if problems else 0
+        if args.bootstrap:
+            if marker.exists():
+                return 0
+            try:
+                result = synchronize('pull')
+                if result:
+                    log('Первичный pull завершён с предупреждениями; пользовательские файлы сохранены')
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                log(f'Первичный pull недоступен: {exc}; используются локальные данные/начальный шаблон')
+            if seed_shared(home):
+                atomic(marker, b'initialized\n')
+            return 0
+        return synchronize(args.command)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        log(f'Ошибка: {exc}. Локальные данные сохранены; повторите команду позже.')
+        sys.exit(1)

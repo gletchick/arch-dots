@@ -1,0 +1,4 @@
+{
+  "host": "v-ssh-ext",
+  "remote_dir": ".local/share/codex-sync"
+}

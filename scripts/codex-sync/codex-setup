@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Register optional global Codex MCP servers without copying config or credentials.
+
+CLI syntax: https://developers.openai.com/codex/mcp/
+Endpoints: https://context7.com/docs/clients/codex
+           https://developers.openai.com/learn/docs-mcp
+Playwright: https://github.com/microsoft/playwright-mcp
+"""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import signal
+import subprocess
+import tempfile
+
+DEFAULTS = (
+    ('context7', ['--url', 'https://mcp.context7.com/mcp/oauth']),
+    ('openaiDeveloperDocs', ['--url', 'https://developers.openai.com/mcp']),
+)
+PLAYWRIGHT = ('playwright', ['--', 'npx', '-y', '@playwright/mcp@latest'])
+TIMEOUT = 15
+
+
+def log(message):
+    print(f'[codex-setup] {message}', flush=True)
+
+
+class SetupError(Exception):
+    pass
+
+
+def invoke(argv, cwd, env):
+    """Keep OAuth prompts/network failures bounded, never print credential-bearing output."""
+    with subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          start_new_session=True, text=True) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+            raise SetupError(f'{Path(argv[0]).name}: превышен таймаут {TIMEOUT} с')
+        if process.returncode:
+            detail = ' (CODEX_HOME доступен только для чтения)' if 'read-only file system' in stderr.lower() else ''
+            raise SetupError(f'{Path(argv[0]).name}: код завершения {process.returncode}{detail}')
+        return stdout
+
+
+def registered(codex, cwd, env):
+    try:
+        servers = json.loads(invoke([codex, 'mcp', 'list', '--json'], cwd, env))
+    except (ValueError, SetupError) as exc:
+        raise SetupError(f'Не удалось проверить MCP ({exc}); добавление остановлено. Проверьте codex mcp list --json')
+    if not isinstance(servers, list) or any(not isinstance(s, dict) or not isinstance(s.get('name'), str) for s in servers):
+        raise SetupError('Неизвестный формат codex mcp list --json; обновите CLI/скрипт. Добавление остановлено')
+    return servers
+
+
+def equivalent(server, arguments):
+    transport = server.get('transport', {})
+    if arguments[0] == '--url':
+        return transport.get('type') == 'streamable_http' and transport.get('url', '').rstrip('/') == arguments[1].rstrip('/')
+    return (transport.get('type') == 'stdio' and Path(transport.get('command', '')).name == 'npx'
+            and any(re.fullmatch(r'@playwright/mcp(?:@.+)?', arg) for arg in transport.get('args', [])))
+
+
+def playwright_dependencies(cwd, env):
+    if not shutil.which('node') or not shutil.which('npx'):
+        raise SetupError('Playwright: нужны Node.js 20+ и npx; установите sudo pacman -S nodejs npm')
+    version = invoke(['node', '--version'], cwd, env).strip()
+    match = re.fullmatch(r'v?(\d+)\.\d+\.\d+(?:-.*)?', version)
+    if not match or int(match[1]) < 20:
+        raise SetupError('Playwright: нужна версия Node.js 20+; установите sudo pacman -S nodejs npm')
+    invoke(['npx', '--version'], cwd, env)  # No package download or MCP process.
+
+
+def configure(codex, cwd, env, with_playwright):
+    version = invoke([codex, '--version'], cwd, env).strip()
+    log(f'Codex CLI найден: {version}')
+    log(f'Глобальные настройки: {Path(env["CODEX_HOME"])/"config.toml"}')
+    servers = registered(codex, cwd, env)
+    log(f'Зарегистрировано MCP-серверов: {len(servers)}')
+    failures = 0
+    for name, arguments in (*DEFAULTS, *((PLAYWRIGHT,) if with_playwright else ())):
+        # Re-read before each addition: never treat a list error as an empty config.
+        servers = registered(codex, cwd, env)
+        same_name = next((server for server in servers if server['name'] == name), None)
+        matching = next((server for server in servers if equivalent(server, arguments)), None)
+        if same_name is not None:
+            log(f'{name}: уже зарегистрирован; пользовательские настройки сохранены')
+            continue
+        if matching is not None:
+            log(f'{name}: уже зарегистрирован под именем {matching["name"]!r}; сохранён')
+            continue
+        try:
+            if name == 'playwright':
+                playwright_dependencies(cwd, env)
+            problem = None
+            try:
+                invoke([codex, 'mcp', 'add', name, *arguments], cwd, env)
+            except SetupError as exc:
+                # Some CLI versions can save the entry before an OAuth/network
+                # failure. Re-read before deciding whether registration failed.
+                problem = exc
+            servers = registered(codex, cwd, env)
+            added = next((server for server in servers if server['name'] == name), None)
+            if added is None or not equivalent(added, arguments):
+                raise SetupError(f'{name}: не зарегистрирован ({problem or "проверьте ограничения конфигурации Codex"})')
+            log(f'{name}: добавлен как необязательный MCP-сервер')
+            if problem:
+                log(f'{name}: регистрация сохранена, дальнейшая проверка CLI не завершилась; повторите setup позже')
+        except SetupError as exc:
+            log(str(exc))
+            failures += 1
+    log('Setup завершён с ошибками; исправьте причины и повторите команду' if failures else 'Готово: регистрации MCP проверены')
+    if any(s['name'] == 'context7' and equivalent(s, DEFAULTS[0][1]) for s in servers):
+        log('Для OAuth Context7 при необходимости: codex mcp login context7')
+    if with_playwright and any(equivalent(s, PLAYWRIGHT[1]) for s in servers):
+        log('Playwright: пакет/браузер могут потребовать загрузки при первом использовании')
+    return 1 if failures else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Добавить отсутствующие глобальные MCP-серверы Codex: Context7 и OpenAI Developer Docs.')
+    parser.add_argument('--local-only', action='store_true', help='изменить только локальные записи: без запуска Codex CLI, MCP, OAuth и сетевых запросов')
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument('--agents', action='store_true', help='настроить экономичные subagents, роли и инструкции делегирования без изменения MCP')
+    options.add_argument('--with-playwright', action='store_true', help='дополнительно зарегистрировать Playwright MCP (нужны Node.js 20+ и npx)')
+    args = parser.parse_args()
+    if args.local_only and args.with_playwright:
+        parser.error('Playwright остаётся опциональным: используйте --with-playwright отдельно')
+    codex = shutil.which('codex')
+    if not codex:
+        raise SetupError('Codex CLI не найден в PATH; установите Codex CLI и повторите codex-setup')
+    os.umask(0o077)
+    home = Path(os.environ.get('CODEX_HOME', str(Path.home()/'.codex'))).expanduser().absolute()
+    state = Path(os.environ.get('XDG_STATE_HOME', str(Path.home()/'.local/state')))/'codex-setup'
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (state/'setup.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SetupError('Другой экземпляр codex-setup уже работает')
+        # An empty cwd prevents project-local MCP entries from shadowing the
+        # global registrations. CODEX_HOME is absolute before changing cwd.
+        with tempfile.TemporaryDirectory(prefix='codex-setup-cwd-') as cwd:
+            if args.agents or args.local_only:
+                assets = Path(os.environ.get('XDG_DATA_HOME', str(Path.home()/'.local/share')))/'codex-tools/delegation'
+                if not (assets/'agent_setup.py').exists():
+                    assets = Path(__file__).resolve().parent.parent/'delegation'
+                try:
+                    helper = runpy.run_path(str(assets/'agent_setup.py'))
+                    if args.agents:
+                        catalog = helper['static_catalog'](codex, home) if args.local_only else None
+                        helper['configure_agents'](codex, home, assets, cwd, {**os.environ, 'CODEX_HOME': str(home)}, catalog=catalog)
+                    else:
+                        helper['configure_mcp_local'](home, DEFAULTS)
+                except ImportError:
+                    raise SetupError('Для настройки агентов нужен python-tomlkit: sudo pacman -S python-tomlkit')
+                return 0
+            return configure(codex, cwd, {**os.environ, 'CODEX_HOME': str(home)}, args.with_playwright)
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (SetupError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        log(f'Ошибка: {exc}. Запуск Codex не изменён; setup можно повторить позже.')
+        raise SystemExit(1)
