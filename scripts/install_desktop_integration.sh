@@ -42,6 +42,13 @@ PYCOLORS
     echo "SDDM theme installed; used on the next login. Wallpaper and colors are snapshots."
 }
 
+bootstrap_vpn() {
+    sudo install -Dm755 "$vpn_dir/vpn_setup.py" /usr/local/libexec/quickshell-vpn-setup
+    sudo install -Dm755 "$vpn_dir/vpn_split.py" /usr/local/libexec/quickshell-vpn-split.py
+    sudo install -Dm644 "$vpn_dir/quickshell-vpn-split.service" /usr/local/libexec/quickshell-vpn-split.service.template
+    echo "VPN configuration importer installed."
+}
+
 install_vpn() {
     if ! command -v awg-quick >/dev/null || ! sudo test -r /etc/amnezia/amneziawg/awg0.conf; then
         echo "VPN integration skipped: existing awg0 configuration not found. No VPN keys were changed."
@@ -104,8 +111,9 @@ PYUNIT
 
 case "${1:---all}" in
     --sddm) install_sddm ;;
-    --vpn) install_vpn ;;
+    --vpn) bootstrap_vpn; install_vpn ;;
+    --vpn-bootstrap) bootstrap_vpn ;;
     --shortcuts) python3 "$repo_dir/scripts/migrate_desktop_shortcuts.py" "$HOME/.config/hypr/settings.json" ;;
-    --all) python3 "$repo_dir/scripts/migrate_desktop_shortcuts.py" "$HOME/.config/hypr/settings.json"; install_sddm; install_vpn ;;
-    *) echo "Usage: $0 [--all|--sddm|--vpn|--shortcuts]" >&2; exit 2 ;;
+    --all) python3 "$repo_dir/scripts/migrate_desktop_shortcuts.py" "$HOME/.config/hypr/settings.json"; install_sddm; bootstrap_vpn; install_vpn ;;
+    *) echo "Usage: $0 [--all|--sddm|--vpn|--vpn-bootstrap|--shortcuts]" >&2; exit 2 ;;
 esac

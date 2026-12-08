@@ -164,6 +164,7 @@ ARCH_PKGS=(
     "matugen-bin" "ffmpeg" "fastfetch" "quickshell-git" "unzip" "python-websockets" "qt6-websockets"
     "grim" "playerctl" "satty" "yq" "xdg-desktop-portal-gtk" "slurp" "mpvpaper"
     "wmctrl" "power-profiles-daemon" "easyeffects" "swayosd-git" "nautilus" "lsp-plugins" "hyprpolkitagent"
+    "zenity" "amneziawg-tools" "amneziawg-go"
     "qt5-wayland" "qt5-quickcontrols" "qt5-quickcontrols2" "qt5-graphicaleffects" "qt6-wayland"
     "qt5ct" "qt6ct" "gpu-screen-recorder" "adw-gtk-theme" "xdg-desktop-portal-wlr"
 )
@@ -1892,9 +1893,11 @@ EOF
     fi
 fi
 
-# Integrate the existing awg0 scripts only when they match the known setup.
+# Install the importer even when this machine has no VPN configuration yet.
 if command -v awg-quick >/dev/null 2>&1; then
     bash "$REPO_DIR/scripts/install_desktop_integration.sh" --vpn
+else
+    bash "$REPO_DIR/scripts/install_desktop_integration.sh" --vpn-bootstrap
 fi
 
 # Trigger Template Compilation

@@ -24,6 +24,25 @@ Item {
     property bool serviceActive: false
     property bool serviceAvailable: false
     property bool vpnReady: false
+    property string setupError: ""
+    Process {
+        id: chooseConfig
+        command: ["/usr/bin/zenity", "--file-selection", "--title=Выберите конфигурацию AmneziaWG", "--file-filter=Конфигурации VPN | *.conf"]
+        stdout: StdioCollector { onStreamFinished: { if (this.text.trim()) configPath.text = this.text.trim() } }
+        onExited: (code) => { if (code !== 0 && code !== 1) root.setupError = "Не удалось открыть выбор файла. Введите путь вручную." }
+    }
+    Process {
+        id: installConfig
+        command: ["/usr/bin/pkexec", "/usr/local/libexec/quickshell-vpn-setup", configPath.text.trim()]
+        stderr: StdioCollector { onStreamFinished: root.setupError = this.text.trim() }
+        onExited: (code) => {
+            if (code === 0) {
+                root.setupError = ""
+                root.message = "Настройка завершена. Добавьте адреса и включите VPN на панели."
+                if (!serviceStatus.running) serviceStatus.running = true
+            } else if (!root.setupError) root.setupError = "Настройка отменена или не удалось запустить установщик."
+        }
+    }
     Process {
         id: vpnStatus
         command: ["/usr/bin/ip", "-brief", "link", "show", "awg0"]
@@ -94,6 +113,25 @@ Item {
                     text: !root.serviceAvailable ? "СЛУЖБА НЕ УСТАНОВЛЕНА  ·  Список сохраняется, маршруты не меняются." : (root.serviceActive ? "СЛУЖБА ЗАПУЩЕНА  ·  Выборочная маршрутизация включается вместе с VPN." : (root.vpnReady ? "VPN ВКЛЮЧЁН  ·  Служба маршрутизации не запущена; проверьте настройки." : "VPN ВЫКЛЮЧЕН  ·  Служба запустится вместе с VPN." ))
                     color: root.serviceActive ? theme.green : theme.yellow; font.pixelSize: root.s(12); wrapMode: Text.Wrap
                 }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: root.s(8); visible: !root.serviceAvailable
+                Text { text: "НАСТРОЙКА AMNEZIAWG"; color: theme.subtext0; font.family: "JetBrains Mono"; font.bold: true; font.pixelSize: root.s(11) }
+                Text { Layout.fillWidth: true; text: "Укажите файл .conf. Потребуется пароль администратора. DNS из файла не применяется."; color: theme.subtext0; font.pixelSize: root.s(12); wrapMode: Text.Wrap }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: root.s(8)
+                    Rectangle {
+                        Layout.fillWidth: true; height: root.s(42); radius: root.s(10); color: theme.surface0
+                        TextInput {
+                            id: configPath; anchors.fill: parent; anchors.leftMargin: root.s(12); anchors.rightMargin: root.s(12); verticalAlignment: TextInput.AlignVCenter
+                            color: theme.text; font.pixelSize: root.s(12); selectByMouse: true; clip: true
+                            Text { anchors.verticalCenter: parent.verticalCenter; visible: !configPath.text && !configPath.activeFocus; text: "/путь/к/awg0.conf"; color: theme.overlay0; font.pixelSize: parent.font.pixelSize }
+                        }
+                    }
+                    Button { text: "Обзор"; enabled: !installConfig.running; onClicked: { root.setupError = ""; chooseConfig.running = true } }
+                    Button { text: installConfig.running ? "Настройка…" : "Настроить"; enabled: configPath.text.trim() !== "" && !installConfig.running; onClicked: { root.setupError = ""; installConfig.running = true } }
+                }
+                Text { Layout.fillWidth: true; visible: root.setupError !== ""; text: root.setupError; color: theme.red; font.pixelSize: root.s(12); wrapMode: Text.Wrap }
             }
             Text { text: "АДРЕСА ЧЕРЕЗ VPN"; color: theme.subtext0; font.family: "JetBrains Mono"; font.bold: true; font.pixelSize: root.s(11); font.letterSpacing: 1 }
             RowLayout {
