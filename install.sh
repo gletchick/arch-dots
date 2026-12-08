@@ -3,8 +3,32 @@
 # ==============================================================================
 # Script Versioning & Initialization
 # ==============================================================================
-DOTS_VERSION="1.7.6-1"
+DOTS_VERSION="1.7.6-2"
 VERSION_FILE="$HOME/.local/state/imperative-dots-version"
+
+# Run the installer and read its assets from the same checkout. A downloaded
+# launcher may be started in any directory, including another dotfiles repository.
+installer_path=${BASH_SOURCE[0]:-}
+if [[ -n "$installer_path" ]]; then
+    REPO_DIR=$(cd -- "$(dirname -- "$installer_path")" && pwd -P) || exit 1
+fi
+if [[ -z "$installer_path" || ! -f "$REPO_DIR/scripts/install_desktop_integration.sh" ]]; then
+    branch=master
+    for option in "$@"; do
+        if [[ "$option" == --dev ]]; then branch=dev; fi
+    done
+    repo_url=https://github.com/gletchick/arch-dots.git
+    checkout="${XDG_CACHE_HOME:-$HOME/.cache}/gletchick/arch-dots"
+    command -v git >/dev/null || sudo pacman -S --needed git || exit 1
+    if [[ -d "$checkout/.git" ]]; then
+        git -C "$checkout" fetch "$repo_url" "refs/heads/$branch" || exit 1
+        git -C "$checkout" checkout --detach FETCH_HEAD || exit 1
+    else
+        mkdir -p -- "$(dirname -- "$checkout")" || exit 1
+        git clone --branch "$branch" "$repo_url" "$checkout" || exit 1
+    fi
+    exec bash "$checkout/install.sh" "$@"
+fi
 
 # ==============================================================================
 # Terminal UI Colors & Formatting
@@ -336,14 +360,14 @@ draw_header() {
 EOF
     printf "${RESET}\n"
 
-    local OSC8_GH="\e]8;;https://github.com/ilyamiro/imperative-dots.git\a"
+    local OSC8_GH="\e]8;;https://github.com/gletchick/arch-dots.git\a"
     local OSC8_TW="\e]8;;https://twitter.com/ilyamirox\a"
     local OSC8_RD="\e]8;;https://reddit.com/u/ilyamiro1\a"
     local OSC8_KF="\e]8;;https://ko-fi.com/ilyamiro\a"
     local OSC8_END="\e]8;;\a"
 
     printf "\033[K${C_BLUE} -----------------------------------------------------------------${RESET}\n"
-    printf "\033[K${BOLD}${C_GREEN} GitHub:${RESET}  ${OSC8_GH}https://github.com/ilyamiro/imperative-dots.git${OSC8_END}\n"
+    printf "\033[K${BOLD}${C_GREEN} GitHub:${RESET}  ${OSC8_GH}https://github.com/gletchick/arch-dots.git${OSC8_END}\n"
     printf "\033[K${BOLD}${C_CYAN} Twitter:${RESET} ${OSC8_TW}@ilyamirox${OSC8_END}  |  ${BOLD}${C_RED}Reddit:${RESET} ${OSC8_RD}u/ilyamiro1${OSC8_END}\n"
     printf "\033[K${BOLD}${C_MAGENTA} Donate:${RESET}  ${OSC8_KF}Donate on Ko-fi (Help the project!)${OSC8_END}\n"
     printf "\033[K${C_BLUE} -----------------------------------------------------------------${RESET}\n"
@@ -881,16 +905,18 @@ manage_telemetry() {
 prompt_optional_features_menu() {
     DM_SERVICES=("gdm" "gdm3" "lightdm" "sddm" "lxdm" "lxdm-gtk3" "ly")
     CURRENT_DM=""
-    for dm in "${DM_SERVICES[@]}"; do
-        if systemctl is-enabled "$dm.service" &>/dev/null || systemctl is-active "$dm.service" &>/dev/null; then
-            CURRENT_DM="$dm"
-            break
-        fi
+    for state in is-active is-enabled; do
+        for dm in "${DM_SERVICES[@]}"; do
+            if systemctl "$state" --quiet "$dm.service"; then
+                CURRENT_DM="$dm"
+                break 2
+            fi
+        done
     done
 
     local DM_LABEL="Display Manager Integration (SDDM)"
     if [[ "$CURRENT_DM" == "sddm" ]]; then
-        DM_LABEL="Configure SDDM Theme (sddm detected)"
+        DM_LABEL="Configure SDDM display server (login theme updates automatically)"
     elif [[ -n "$CURRENT_DM" ]]; then
         DM_LABEL="Replace $CURRENT_DM with SDDM"
     fi
@@ -914,7 +940,7 @@ prompt_optional_features_menu() {
     }
 
     if command -v jq &>/dev/null && command -v curl &>/dev/null; then
-        local UPDATES_JSON=$(curl -s "https://raw.githubusercontent.com/ilyamiro/imperative-dots/${TARGET_BRANCH}/updates.json" 2>/dev/null)
+        local UPDATES_JSON=$(curl -s "https://raw.githubusercontent.com/gletchick/arch-dots/${TARGET_BRANCH}/updates.json" 2>/dev/null)
         if [ -n "$UPDATES_JSON" ]; then
             
             # Extract all version numbers that have force_startup_overwrite set to true
@@ -1264,39 +1290,8 @@ fi
 
 # --- 3. Repository Cloning & Wallpapers ---
 echo -e "\n${C_CYAN}[ INFO ]${RESET} Setting up Dotfiles Repository..."
-REPO_URL="https://github.com/ilyamiro/imperative-dots.git"
-CLONE_DIR="$HOME/.hyprland-dots"
-
-OLD_COMMIT=""
-NEW_COMMIT=""
-
-if [ -f "$(pwd)/install.sh" ] && [ -d "$(pwd)/.config" ] && [ -d "$(pwd)/.git" ] && [ "$(pwd)" != "$CLONE_DIR" ] && [ "$(pwd)" != "$HOME" ]; then
-    REPO_DIR="$(pwd)"
-    echo "  -> Running from local development repository at $REPO_DIR"
-    NEW_COMMIT=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null)
-    OLD_COMMIT="$LAST_COMMIT"
-else
-    if [ -d "$CLONE_DIR" ]; then
-        OLD_COMMIT="$LAST_COMMIT"
-        git -C "$CLONE_DIR" fetch --all > /dev/null 2>&1
-        git -C "$CLONE_DIR" checkout "$TARGET_BRANCH" > /dev/null 2>&1
-        git -C "$CLONE_DIR" reset --hard "origin/$TARGET_BRANCH" > /dev/null 2>&1
-        NEW_COMMIT=$(git -C "$CLONE_DIR" rev-parse HEAD 2>/dev/null)
-    else
-        OLD_COMMIT="$LAST_COMMIT"
-        git clone -b "$TARGET_BRANCH" --progress "$REPO_URL" "$CLONE_DIR" 2>&1 | tr '\r' '\n' | while read -r line; do
-            if [[ "$line" =~ Receiving\ objects:\ *([0-9]+)% ]]; then
-                pc="${BASH_REMATCH[1]}"
-                fill=$(printf "%*s" $((pc / 2)) "" | tr ' ' '#')
-                empty=$(printf "%*s" $((50 - (pc / 2))) "" | tr ' ' '-')
-                printf "\r\033[K  -> Downloading repo: [%s%s] %3d%%" "$fill" "$empty" "$pc"
-            fi
-        done
-        echo "" 
-        NEW_COMMIT=$(git -C "$CLONE_DIR" rev-parse HEAD 2>/dev/null)
-    fi
-    REPO_DIR="$CLONE_DIR"
-fi
+OLD_COMMIT="$LAST_COMMIT"
+NEW_COMMIT=$(git -C "$REPO_DIR" rev-parse HEAD) || exit 1
 
 echo -e "\n${C_CYAN}[ INFO ]${RESET} Fetching Wallpapers..."
 mkdir -p "$WALLPAPER_DIR"
@@ -1888,15 +1883,17 @@ EOF
         fi
 
         printf "  -> SDDM Theme configured %-17s ${C_GREEN}[ OK ]${RESET}\n" ""
-        # Install the matching lock-screen style after the standard SDDM setup.
-        bash "$REPO_DIR/scripts/install_desktop_integration.sh" --sddm
     fi
 fi
 
+if [[ "$CURRENT_DM" == sddm || "$SETUP_SDDM_THEME" == true ]]; then
+    bash "$REPO_DIR/scripts/install_desktop_integration.sh" --sddm || exit 1
+fi
+
 # Install the importer even when this machine has no VPN configuration yet.
-if command -v awg-quick >/dev/null 2>&1; then
+if command -v awg-quick >/dev/null 2>&1 && sudo test -f /etc/amnezia/amneziawg/awg0.conf; then
     bash "$REPO_DIR/scripts/install_desktop_integration.sh" --vpn
-else
+elif [[ ! -e /etc/systemd/system/quickshell-vpn-split.service ]]; then
     bash "$REPO_DIR/scripts/install_desktop_integration.sh" --vpn-bootstrap
 fi
 

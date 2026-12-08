@@ -32,13 +32,44 @@ if not all(re.fullmatch(r'#[0-9a-fA-F]{6}',colors.get(n,'')) for n in names): ra
 Path(sys.argv[2]).write_text('pragma Singleton\nimport QtQuick\nQtObject {\n'+''.join('    readonly property color '+n+': "'+colors[n]+'"\n' for n in names)+'}\n')
 PYCOLORS
     fi
-    if [[ -e /etc/sddm.conf.d/99-hypr-lock-matched.conf ]] && ! grep -Fxq 'Current=hypr-lock-matched' /etc/sddm.conf.d/99-hypr-lock-matched.conf; then
+    # Load after common installer and distribution theme overrides, including ii-pixel.
+    local override=/etc/sddm.conf.d/99-zz-hypr-lock-matched.conf
+    printf '[Theme]\nCurrent=hypr-lock-matched\n' > "$work_dir/sddm.conf"
+    if [[ -e "$override" ]] && ! cmp -s "$work_dir/sddm.conf" "$override"; then
         echo "SDDM override exists with different content; refusing to replace it" >&2; return 1
     fi
     sudo install -d -m 755 "$theme_dst" /etc/sddm.conf.d
     for f in "$work_dir"/theme/*; do sudo install -m 644 "$f" "$theme_dst/$(basename "$f")"; done
-    printf '[Theme]\nCurrent=hypr-lock-matched\n' > "$work_dir/sddm.conf"
-    sudo install -m 644 "$work_dir/sddm.conf" /etc/sddm.conf.d/99-hypr-lock-matched.conf
+    sudo install -m 644 "$work_dir/sddm.conf" "$override"
+    # Match the greeter's configuration order, including the final /etc/sddm.conf.
+    sudo python3 - "$theme_dst" <<'PYSDDM'
+import configparser
+import sys
+from pathlib import Path
+
+files = sorted(Path('/usr/lib/sddm/sddm.conf.d').glob('*.conf'))
+files += sorted(Path('/etc/sddm.conf.d').glob('*.conf'))
+files.append(Path('/etc/sddm.conf'))
+current = ''
+directory = '/usr/share/sddm/themes'
+sources = {}
+for path in files:
+    if not path.is_file():
+        continue
+    config = configparser.ConfigParser(interpolation=None, strict=False)
+    with path.open() as stream:
+        config.read_file(stream)
+    theme = config['Theme'] if 'Theme' in config else {}
+    if 'Current' in theme:
+        current = theme['Current']
+        sources['Current'] = path
+    if 'ThemeDir' in theme:
+        directory = theme['ThemeDir']
+        sources['ThemeDir'] = path
+if current != 'hypr-lock-matched' or Path(directory, current).resolve() != Path(sys.argv[1]).resolve():
+    sys.exit(f"SDDM theme selection conflicts: Current={current} ({sources.get('Current')}); "
+             f"ThemeDir={directory} ({sources.get('ThemeDir', 'default')})")
+PYSDDM
     echo "SDDM theme installed; used on the next login. Wallpaper and colors are snapshots."
 }
 
