@@ -26,7 +26,7 @@ hl.bind("SUPER + E", hl.dsp.exec_cmd("nautilus"))
 hl.bind("SUPER + R", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/reload.sh"))
 hl.bind("SUPER + SHIFT + C", hl.dsp.exec_cmd("chromium"))
 hl.bind("SUPER + C", hl.dsp.exec_cmd("~/.config/hypr/scripts/qs_manager.sh toggle clipboard"))
-hl.bind("SUPER + P", hl.dsp.exec_cmd("~/.config/hypr/scripts/qs_manager.sh toggle movies"))
+hl.bind("SUPER + SHIFT + P", hl.dsp.exec_cmd("~/.config/hypr/scripts/qs_manager.sh toggle movies"))
 hl.bind("SUPER + D", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/qs_manager.sh toggle applauncher"))
 hl.bind("SUPER + SHIFT + S", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/qs_manager.sh toggle settings"))
 hl.bind("SUPER + Q", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/qs_manager.sh toggle music"))
@@ -45,7 +45,7 @@ hl.bind("SUPER + Print", hl.dsp.exec_cmd("~/.config/hypr/scripts/screenshot.sh -
 hl.bind("SUPER + SHIFT + Print", hl.dsp.exec_cmd("~/.config/hypr/scripts/screenshot.sh --full --edit"), { locked = true })
 hl.bind("XF86PowerOff", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/lock.sh"), { locked = true })
 hl.bind("SUPER + L", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/lock.sh"), { locked = true, repeating = true })
-hl.bind("SUPER + SPACE", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
+hl.bind("SUPER + P", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
 hl.bind("XF86AudioPause", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
 hl.bind("XF86AudioPlay", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
 hl.bind("xf86AudioMicMute", hl.dsp.exec_cmd("swayosd-client --input-volume mute-toggle"), { locked = true })
@@ -77,3 +77,12 @@ hl.bind("SUPER + W", hl.dsp.window.close())
 hl.bind("SUPER + Y", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/qs_manager.sh toggle wallpaper"))
 hl.bind("SUPER + M", hl.dsp.window.fullscreen({ action = "toggle", mode = "fullscreen" }))
 hl.bind("SUPER + T", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/toggle_tg.sh"))
+
+-- Open the VPN address preview without changing the existing VPN toggle.
+hl.bind("SUPER + SHIFT + V", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/qs_manager.sh toggle vpn"))
+
+-- Toggle the existing VPN connection.
+hl.bind("SUPER + G", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/quickshell/network/vpn_panel_logic.sh toggle"))
+
+-- Launch Dota 2 through Steam.
+hl.bind("SUPER + SHIFT + D", hl.dsp.exec_cmd("steam -applaunch 570"))

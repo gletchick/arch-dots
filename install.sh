@@ -1620,6 +1620,8 @@ jq -n --slurpfile local "$OLD_JSON" --slurpfile up "$UPSTREAM_JSON" \
 ' > "$SETTINGS_FILE"
 
 printf "  -> settings.json built successfully %-15s ${C_GREEN}[ OK ]${RESET}\n" ""
+# Preserve existing custom bindings; migrate only recognizable defaults.
+python3 "$REPO_DIR/scripts/migrate_desktop_shortcuts.py" "$SETTINGS_FILE"
 # Weather Configuration
 ENV_TARGET_DIR="$TARGET_CONFIG_DIR/hypr/scripts/quickshell/calendar"
 OLD_ENV_IN_BACKUP="$BACKUP_DIR/hypr/scripts/quickshell/calendar/.env"
@@ -1885,7 +1887,14 @@ EOF
         fi
 
         printf "  -> SDDM Theme configured %-17s ${C_GREEN}[ OK ]${RESET}\n" ""
+        # Install the matching lock-screen style after the standard SDDM setup.
+        bash "$REPO_DIR/scripts/install_desktop_integration.sh" --sddm
     fi
+fi
+
+# Integrate the existing awg0 scripts only when they match the known setup.
+if command -v awg-quick >/dev/null 2>&1; then
+    bash "$REPO_DIR/scripts/install_desktop_integration.sh" --vpn
 fi
 
 # Trigger Template Compilation

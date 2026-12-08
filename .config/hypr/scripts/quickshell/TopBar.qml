@@ -60,15 +60,27 @@ Variants {
                 }
             }
 
+            // Refresh immediately when an interface appears, disappears, or changes state.
+            Process {
+                id: vpnLinkWatcher
+                command: ["/usr/bin/stdbuf", "-oL", "/usr/bin/ip", "-o", "monitor", "link"]
+                running: true
+                stdout: SplitParser {
+                    onRead: (line) => {
+                        if (/\d+: (wg|tun|awg|vless)[^:]*:/.test(line) && !vpnPoller.running)
+                            vpnPoller.running = true;
+                    }
+                }
+                onExited: vpnWatcherRestart.restart()
+            }
+            Timer { id: vpnWatcherRestart; interval: 3000; onTriggered: vpnLinkWatcher.running = true }
+            // Fallback also covers a missed event or a failed monitor.
             Timer {
                 interval: 3000
                 running: true
                 repeat: true
                 triggeredOnStart: true
-                onTriggered: {
-                    vpnPoller.running = false;
-                    vpnPoller.running = true;
-                }
+                onTriggered: if (!vpnPoller.running) vpnPoller.running = true
             }
 
             required property var modelData

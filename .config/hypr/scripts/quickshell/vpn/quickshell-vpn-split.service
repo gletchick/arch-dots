@@ -1,0 +1,14 @@
+[Unit]
+Description=Quickshell VPN selective IPv4 routing
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/libexec/quickshell-vpn-split.py run --config @USER_CONFIG@
+ExecStopPost=/usr/bin/python3 /usr/local/libexec/quickshell-vpn-split.py stop
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
