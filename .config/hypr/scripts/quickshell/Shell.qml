@@ -10,7 +10,6 @@ ShellRoot {
     }
 
     Main {}
-    TopBar {}
     Floating {}
 }
 

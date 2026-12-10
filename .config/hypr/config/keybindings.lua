@@ -73,16 +73,10 @@ hl.bind("SUPER + SHIFT + 8", hl.dsp.exec_cmd("~/.config/hypr/scripts/qs_manager.
 hl.bind("SUPER + SHIFT + 9", hl.dsp.exec_cmd("~/.config/hypr/scripts/qs_manager.sh 9 move"))
 hl.bind("SUPER + SHIFT + 0", hl.dsp.exec_cmd("~/.config/hypr/scripts/qs_manager.sh 10 move"))
 hl.bind("SUPER + TAB", hl.dsp.exec_cmd("~/.config/hypr/scripts/focus_next_monitor.sh"))
+hl.bind("SUPER + SHIFT + V", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/qs_manager.sh toggle vpn"))
+hl.bind("SUPER + G", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/quickshell/network/vpn_panel_logic.sh toggle"))
+hl.bind("SUPER + SHIFT + D", hl.dsp.exec_cmd("steam -applaunch 570"))
 hl.bind("SUPER + W", hl.dsp.window.close())
 hl.bind("SUPER + Y", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/qs_manager.sh toggle wallpaper"))
 hl.bind("SUPER + M", hl.dsp.window.fullscreen({ action = "toggle", mode = "fullscreen" }))
 hl.bind("SUPER + T", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/toggle_tg.sh"))
-
--- Open the VPN address preview without changing the existing VPN toggle.
-hl.bind("SUPER + SHIFT + V", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/qs_manager.sh toggle vpn"))
-
--- Toggle the existing VPN connection.
-hl.bind("SUPER + G", hl.dsp.exec_cmd("bash ~/.config/hypr/scripts/quickshell/network/vpn_panel_logic.sh toggle"))
-
--- Launch Dota 2 through Steam.
-hl.bind("SUPER + SHIFT + D", hl.dsp.exec_cmd("steam -applaunch 570"))

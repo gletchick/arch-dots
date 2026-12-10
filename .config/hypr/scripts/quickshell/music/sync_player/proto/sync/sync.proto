@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package com.gletchick.sync;
+
+option java_package = "com.gletchick.syncservice.generated";
+option java_multiple_files = true;
+
+service SyncService {
+  rpc CheckSyncHashes(CheckSyncHashesRequest) returns (CheckSyncHashesResponse);
+  rpc GetTrackSyncPlan(GetSyncPlanRequest) returns (SyncPlan);
+  rpc GetPlaylistSyncPlan(GetSyncPlanRequest) returns (SyncPlan);
+}
+
+message CheckSyncHashesRequest {
+  string tracks_hash = 1;
+  string playlists_hash = 2;
+}
+
+message CheckSyncHashesResponse {
+  bool tracks_changed = 1;
+  bool playlists_changed = 2;
+}
+
+enum LocalChange {
+  LOCAL_CHANGE_UNSPECIFIED = 0;
+  LOCAL_CHANGE_NONE = 1;
+  LOCAL_CHANGE_ADDED = 2;
+  LOCAL_CHANGE_UPDATED = 3;
+  LOCAL_CHANGE_DELETED = 4;
+}
+
+message LocalEntityState {
+  string entity_id = 1;
+  string current_hash = 2;
+  string base_hash = 3;
+  LocalChange change = 4;
+}
+
+message GetSyncPlanRequest {
+  repeated LocalEntityState entities = 1;
+}
+
+enum SyncAction {
+  SYNC_ACTION_UNSPECIFIED = 0;
+  SYNC_ACTION_NONE = 1;
+  SYNC_ACTION_UPLOAD_TO_SERVER = 2;
+  SYNC_ACTION_DOWNLOAD_FROM_SERVER = 3;
+  SYNC_ACTION_DELETE_FROM_CLIENT = 4;
+  SYNC_ACTION_DELETE_FROM_SERVER = 5;
+  SYNC_ACTION_CONFLICT = 6;
+  SYNC_ACTION_ACK = 7;
+}
+
+message SyncOperation {
+  string entity_id = 1;
+  SyncAction action = 2;
+  string server_hash = 3;
+}
+
+message SyncPlan {
+  repeated SyncOperation operations = 1;
+}

@@ -12,11 +12,16 @@ Variants {
     delegate: Component {
         PanelWindow {
             id: barWindow
+            property bool startupTimingLeftLogged: false
+            property bool startupTimingCenterLogged: false
+            property bool startupTimingRightLogged: false
+            function startupTiming(mark) { console.log("STARTUP_TIMING " + mark + " screen=" + (barWindow.screen ? barWindow.screen.name : "unknown") + " unix_ms=" + Date.now()) }
             property bool pendingReload: false
             
             Caching { id: paths }
 
             Component.onCompleted: {
+                barWindow.startupTiming("topbar_completed")
                 console.log("runDir:", paths.runDir)
                 console.log("manual path:", paths.runDir + "/workspaces")
                 console.log("env test:", Quickshell.env("QS_RUN_WORKSPACES"))
@@ -265,11 +270,11 @@ Variants {
             Timer { interval: 10; running: true; onTriggered: barWindow.isStartupReady = true }
             
             property bool startupCascadeFinished: false
-            Timer { interval: 1000; running: true; onTriggered: barWindow.startupCascadeFinished = true }
+            Timer { interval: 1000; running: true; onTriggered: { barWindow.startupCascadeFinished = true; barWindow.startupTiming("startup_cascade_finished") } }
             
             property bool fastPollerLoaded: false
             property bool isDataReady: fastPollerLoaded
-            Timer { interval: 600; running: true; onTriggered: barWindow.isDataReady = true }
+            Timer { interval: 600; running: true; onTriggered: { barWindow.isDataReady = true; barWindow.startupTiming("data_timeout_ready") } }
             
             property string timeStr: ""
             property string fullDateStr: ""
@@ -630,6 +635,7 @@ Variants {
 
                 Rectangle {
                     id: leftContent
+                    onOpacityChanged: if (!barWindow.startupTimingLeftLogged && showLayout && opacity >= 0.99) { barWindow.startupTimingLeftLogged = true; barWindow.startupTiming("left_opacity_99") }
                     y: (parent.height - barWindow.barHeight) / 2
                     height: barWindow.barHeight
 
@@ -652,7 +658,7 @@ Variants {
                     Timer {
                         running: barWindow.isStartupReady
                         interval: 10
-                        onTriggered: leftContent.showLayout = true
+                        onTriggered: { leftContent.showLayout = true; barWindow.startupTiming("left_animation_started") }
                     }
 
                     width: leftLayout.width + barWindow.s(16)
@@ -1030,6 +1036,7 @@ Variants {
 
                 Rectangle {
                     id: centerBox
+                    onOpacityChanged: if (!barWindow.startupTimingCenterLogged && showLayout && opacity >= 0.99) { barWindow.startupTimingCenterLogged = true; barWindow.startupTiming("center_opacity_99") }
                     property bool isHovered: centerMouse.containsMouse
                     color: isHovered ? Qt.rgba(mocha.surface1.r, mocha.surface1.g, mocha.surface1.b, 0.95) : Qt.rgba(mocha.base.r, mocha.base.g, mocha.base.b, 0.75)
                     radius: barWindow.s(14); border.width: 1; border.color: Qt.rgba(mocha.text.r, mocha.text.g, mocha.text.b, isHovered ? 0.15 : 0.05)
@@ -1057,7 +1064,7 @@ Variants {
                     Timer {
                         running: barWindow.isStartupReady
                         interval: 150
-                        onTriggered: centerBox.showLayout = true
+                        onTriggered: { centerBox.showLayout = true; barWindow.startupTiming("center_animation_started") }
                     }
 
                     Behavior on opacity { NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }
@@ -1107,6 +1114,7 @@ Variants {
 
                 Row {
                     id: rightContent
+                    onOpacityChanged: if (!barWindow.startupTimingRightLogged && showLayout && opacity >= 0.99) { barWindow.startupTimingRightLogged = true; barWindow.startupTiming("right_opacity_99") }
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: barWindow.s(4)
@@ -1121,7 +1129,7 @@ Variants {
                     Timer {
                         running: barWindow.isStartupReady && barWindow.isDataReady
                         interval: 250
-                        onTriggered: rightContent.showLayout = true
+                        onTriggered: { rightContent.showLayout = true; barWindow.startupTiming("right_animation_started") }
                     }
 
                     Behavior on opacity { NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }

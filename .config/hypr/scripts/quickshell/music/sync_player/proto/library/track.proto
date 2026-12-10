@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+package com.gletchick.library;
+
+option java_package = "com.gletchick.libraryservice.generated";
+option java_multiple_files = true;
+
+enum TrackStatus {
+  TRACK_STATUS_UNSPECIFIED = 0;
+  TRACK_STATUS_PENDING_UPLOAD = 1;
+  TRACK_STATUS_UPLOADING = 2;
+  TRACK_STATUS_READY = 3;
+  TRACK_STATUS_FAILED = 4;
+}
+
+message TrackProto {
+  string id = 1;
+  string name = 2;
+  string artist = 3;
+  optional string album = 4;
+  optional int64 duration_seconds = 5;
+  TrackStatus status = 6;
+  optional string content_hash = 7;
+  int32 version = 8;
+}
+
+message TrackMetadata {
+  string name = 1;
+  string artist = 2;
+  optional string album = 3;
+  optional int64 duration_seconds = 4;
+}

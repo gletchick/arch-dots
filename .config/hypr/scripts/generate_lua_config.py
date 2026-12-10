@@ -349,6 +349,15 @@ def emit_autostart(settings):
         if item.get("command")
     ]
 
+    # Record wallpaper startup timing while preserving the user startup entry.
+    commands = ["python3 ~/.config/hypr/scripts/wallpaper_startup_probe.py" if command == "awww-daemon" else command for command in commands]
+
+    # Run the panel separately, before the other Quickshell components.
+    shell_command = "quickshell -p ~/.config/hypr/scripts/quickshell/Shell.qml"
+    topbar_command = "quickshell -p ~/.config/hypr/scripts/quickshell/TopBar.qml"
+    if shell_command in commands and topbar_command not in commands:
+        commands.insert(commands.index(shell_command), topbar_command)
+
     if settings.get("openGuideAtStartup", True):
         commands.append(
             "bash -c 'sleep 1 && "

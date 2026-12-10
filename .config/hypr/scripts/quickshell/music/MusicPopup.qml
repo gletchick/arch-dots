@@ -1,1472 +1,1049 @@
 import QtQuick
 import QtQuick.Window
-import QtQuick.Controls
-import QtQuick.Layouts
 import QtQuick.Effects
-import QtQuick.Shapes
+import QtQuick.Controls
+import QtQuick.Controls.Basic as Basic
+import QtQuick.Layouts
+import QtQuick.Dialogs
 import Quickshell
 import Quickshell.Io
 import "../"
 
 Item {
     id: root
-
-    // --- Responsive Scaling Logic ---
-    Scaler {
-        id: scaler
-        // Uses the physical screen width so the popup scales synchronously
-        currentWidth: Screen.width
-    }
-    
-    // Helper function scoped to the root Item for easy access
-    function s(val) { 
-        return scaler.s(val); 
-    }
-
-    // Theme Colors
-    MatugenColors { id: _theme }
-
-    // Theme Colors
-    readonly property color base: _theme.base
-    readonly property color surface0: _theme.surface0
-    readonly property color surface1: _theme.surface1
-    readonly property color surface2: _theme.surface2
-    readonly property color overlay0: _theme.overlay0
-    readonly property color overlay1: _theme.overlay1
-    readonly property color overlay2: _theme.overlay2
-    readonly property color text: _theme.text
-    readonly property color subtext0: _theme.subtext0
-    readonly property color subtext1: _theme.subtext1
-    readonly property color blue: _theme.blue
-    readonly property color sapphire: _theme.sapphire
-    readonly property color lavender: _theme.blue // Mapped to blue as Matugen template lacks lavender
-    readonly property color mauve: _theme.mauve
-    readonly property color pink: _theme.pink
-    readonly property color red: _theme.red
-    readonly property color yellow: _theme.yellow
-
-    // Data State Properties
-    property var musicData: {
-        "title": "Loading...", "artist": "", "status": "Stopped", "percent": 0,
-        "lengthStr": "00:00", "positionStr": "00:00", "timeStr": "--:-- / --:--",
-        "source": "Offline", "playerName": "", "blur": "", "grad": "",
-        "textColor": "#cdd6f4", "deviceIcon": "󰓃", "deviceName": "Speaker",
-        "artUrl": ""
-    }
-
-    property var eqData: {
-        "b1": 0, "b2": 0, "b3": 0, "b4": 0, "b5": 0,
-        "b6": 0, "b7": 0, "b8": 0, "b9": 0, "b10": 0,
-        "preset": "Flat", "pending": false
-    }
-
-    // Accumulators for Process standard output
-    property string accumulatedMusicOut: ""
-    property string accumulatedEqOut: ""
-
-    // UI State for debouncing the slider and play button
-    property bool userIsSeeking: false
-    property bool userToggledPlay: false
-    
-    // ANTI-JITTER LOCK: Prevents background polling from reverting UI during processing
-    property real lastEqUpdate: 0
-
-    // Decoupled Global Animation States
-    property real catppuccinFlowOffset: 0
-    NumberAnimation on catppuccinFlowOffset {
-        from: 0; to: 1.0
-        duration: 8000 // Slowed down significantly for a graceful, constant flow
-        loops: Animation.Infinite
-        running: true
-    }
-
-    property real globalOrbitAngle: 0
-    NumberAnimation on globalOrbitAngle {
-        from: 0; to: Math.PI * 2
-        duration: 90000
-        loops: Animation.Infinite
-        running: true
-    }
-
-    // --- CANVAS LIGHTNING ANIMATION STATE ---
-    property real eqLightningProgress: 0.0
-    property real eqLightningFade: 1.0 // 1.0 = fully faded out
-
-    SequentialAnimation {
-        id: eqLightningAnim
-        running: false
-        ScriptAction { script: { root.eqLightningFade = 0.0; root.eqLightningProgress = 0.0; } }
-        NumberAnimation { 
-            target: root; property: "eqLightningProgress"; 
-            from: 0.0; to: 10.0; // 10 points = 9 segments
-            duration: 650; // Fast, snappy, energetic strike
-            easing.type: Easing.OutSine 
-        }
-        PauseAnimation { duration: 150 } // Hold the core flash at the end
-        NumberAnimation { 
-            target: root; property: "eqLightningFade"; 
-            from: 0.0; to: 1.0; 
-            duration: 800; // Smooth dissipation
-            easing.type: Easing.OutQuad 
-        }
-        ScriptAction { script: { root.eqLightningProgress = 0.0; } }
-    }
-
-    function triggerEqLightning() {
-        eqLightningAnim.restart();
-    }
-
-    // --- GLOBAL PLAY/PAUSE EVENT LISTENER ---
-    property string lastMusicStatus: "Stopped"
-    onMusicDataChanged: {
-        if (musicData && musicData.status && musicData.status !== lastMusicStatus) {
-            if (musicData.status === "Playing") {
-                playPulse.trigger();
-            }
-            lastMusicStatus = musicData.status;
-        }
-    }
-
-    // --- ENHANCED STARTUP ANIMATION STATES ---
+    Scaler { id: scaler; currentWidth: Screen.width; currentHeight: Screen.height }
+    function s(value) { return scaler.s(value) }
+    MatugenColors { id: theme }
+    readonly property color base: theme.base
+    readonly property color surface0: theme.surface0
+    readonly property color surface1: theme.surface1
+    readonly property color surface2: theme.surface2
+    readonly property color textColor: theme.text
+    readonly property color subtext: theme.subtext0
+    readonly property color mauve: theme.mauve
+    readonly property color blue: theme.blue
+    property color accent: page === "playlists" ? theme.peach : page === "queue" ? theme.blue : page === "history" ? theme.green : theme.mauve
+    readonly property color glass: "#0dffffff"
+    readonly property color glassBorder: "#1affffff"
     property real introMain: 0
-    property real introCover: 0
-    property real introText: 0
-    property real introControls: 0
-    property real introSeparator: 0
-    property real introEqHeader: 0
-    property real introEqSliders: 0
-    property real introPresets: 0
-
+    property real introContent: 0
+    property real orbitAngle: 0
     ParallelAnimation {
         running: true
-
-        // 1. Base window fades, scales, and lifts smoothly (sped up by ~40ms)
-        NumberAnimation { target: root; property: "introMain"; from: 0; to: 1.0; duration: 760; easing.type: Easing.OutQuart }
-
-        // 2. Cover art snaps in with a premium elastic feel
-        SequentialAnimation {
-            PauseAnimation { duration: 70 }
-            NumberAnimation { target: root; property: "introCover"; from: 0; to: 1.0; duration: 810; easing.type: Easing.OutBack; easing.overshoot: 1.0 }
-        }
-
-        // 3. Text block glides in smoothly
+        NumberAnimation { target: root; property: "introMain"; from: 0; to: 1; duration: 800; easing.type: Easing.OutExpo }
         SequentialAnimation {
             PauseAnimation { duration: 150 }
-            NumberAnimation { target: root; property: "introText"; from: 0; to: 1.0; duration: 760; easing.type: Easing.OutQuart }
+            NumberAnimation { target: root; property: "introContent"; from: 0; to: 1; duration: 700; easing.type: Easing.OutExpo }
         }
+    }
+    NumberAnimation on orbitAngle { from: 0; to: Math.PI * 2; duration: 90000; loops: Animation.Infinite; running: root.visible }
+    Behavior on accent { ColorAnimation { duration: 400 } }
+    property var state: ({tracks: [], playlists: [], history: [], queue: [], current: {}, index: -1,
+        status: "Stopped", position: 0, duration: 0, volume: 0.8, mode: "sequential",
+        account: {username: "", authenticated: false, device_name: ""},
+        config: {server: "music.gletchick.com:443", tls: true, auto_download: true},
+        sync: {busy: false, status: "", error: "", last_sync: 0, conflicts: [], downloads: []},
+        error: "", equalizer: [0,0,0,0,0,0,0,0,0,0]})
+    QtObject { id: uiState; property string page: "library" }
+    property alias page: uiState.page
+    property alias activeMode: uiState.page
+    property string searchText: ""
+    property string sortMode: "recent"
+    property string selectedPlaylist: ""
+    property bool registerMode: false
+    property bool seeking: false
+    property bool shouldRestartBridge: true
+    readonly property var currentDownload: downloadFor(state.current ? state.current.id : "")
+    readonly property bool waitingForAudio: !!(state.current && state.current.id && !state.current.available
+        && currentDownload && !String(currentDownload.status || "").startsWith("Ошибка"))
+    readonly property string downloadMessage: !currentDownload ? "" : currentDownload.total
+        ? "Загрузка трека · " + Math.floor(Number(currentDownload.progress || 0) * 100) + "%"
+        : "Ожидание загрузки аудиофайла…"
+    readonly property string statusMessage: {
+        let sync = state.sync || {}
+        if (state.error && state.error !== sync.error) return state.error
+        if (sync.error) return "Синхронизация: " + sync.error
+        return sync.status || ""
+    }
+    function downloadFor(id) {
+        let downloads = state.sync && state.sync.downloads ? state.sync.downloads : []
+        return downloads.find(item => item.id === id) || null
+    }
+    onStateChanged: {
+        let all = playlists()
+        if (all.length && !all.some(p => p.id === selectedPlaylist))
+            selectedPlaylist = all[0].id
+        else if (!all.length)
+            selectedPlaylist = ""
+    }
 
-        // 4. Progress bar and Media Controls bounce in
-        SequentialAnimation {
-            PauseAnimation { duration: 230 }
-            NumberAnimation { target: root; property: "introControls"; from: 0; to: 1.0; duration: 760; easing.type: Easing.OutBack; easing.overshoot: 0.8 }
-        }
+    function tracks() { return Array.isArray(state.tracks) ? state.tracks : [] }
+    function playlists() { return Array.isArray(state.playlists) ? state.playlists : [] }
+    function queue() { return Array.isArray(state.queue) ? state.queue : [] }
+    function imageUrl(path) {
+        let value = String(path || "")
+        if (!value) return ""
+        return value.startsWith("file:") ? value : "file://" + value
+    }
+    function send(action, params) {
+        bridge.write(JSON.stringify(Object.assign({action: action}, params || {})) + "\n")
+    }
+    function filteredTracks() {
+        let q = searchText.trim().toLocaleLowerCase()
+        let list = tracks().filter(t => !q || String(t.name || "").toLocaleLowerCase().includes(q)
+            || String(t.artist || "").toLocaleLowerCase().includes(q)
+            || String(t.album || "").toLocaleLowerCase().includes(q))
+        if (sortMode === "title") list.sort((a,b) => String(a.name || "").localeCompare(String(b.name || "")))
+        else if (sortMode === "artist") list.sort((a,b) => String(a.artist || "").localeCompare(String(b.artist || ""))
+            || String(a.name || "").localeCompare(String(b.name || "")))
+        return list
+    }
+    function selectedTracks() {
+        let playlist = playlists().find(p => p.id === selectedPlaylist)
+        if (!playlist) return []
+        return (playlist.track_ids || []).map(id => tracks().find(t => t.id === id)).filter(t => !!t)
+    }
+    function formatTime(seconds) {
+        let n = Math.max(0, Math.floor(Number(seconds) || 0))
+        return Math.floor(n / 60).toString().padStart(2, "0") + ":" + (n % 60).toString().padStart(2, "0")
+    }
+    function playList(items, index) { if (items.length) send("play", {ids: items.map(t => t.id), index: index}) }
 
-        // 5. Separator line drops and fades
-        SequentialAnimation {
-            PauseAnimation { duration: 310 }
-            NumberAnimation { target: root; property: "introSeparator"; from: 0; to: 1.0; duration: 660; easing.type: Easing.OutQuart }
-        }
-
-        // 6. EQ header follows down seamlessly
-        SequentialAnimation {
-            PauseAnimation { duration: 370 }
-            NumberAnimation { target: root; property: "introEqHeader"; from: 0; to: 1.0; duration: 710; easing.type: Easing.OutQuart }
-        }
-
-        // 7. EQ Sliders sweep up in a sequential waterfall wave
-        SequentialAnimation {
-            PauseAnimation { duration: 430 }
-            NumberAnimation { target: root; property: "introEqSliders"; from: 0; to: 1.0; duration: 860; easing.type: Easing.OutExpo }
-        }
-
-        // 8. Presets finish the orchestration with a final pop
-        SequentialAnimation {
-            PauseAnimation { duration: 550 }
-            NumberAnimation { target: root; property: "introPresets"; from: 0; to: 1.0; duration: 810; easing.type: Easing.OutBack; easing.overshoot: 0.8 }
+    function playRow(item, index) {
+        if (page === "library") playList(filteredTracks(), index)
+        else if (page === "queue") send("queue_jump", {index:index})
+        else if (page === "playlists") playList(selectedTracks(), index)
+        else {
+            let track = tracks().find(t => t.id === item.track_id)
+            if (track) playList([track], 0)
         }
     }
 
-    // --- FIXED COLOR PARSING LOGIC ---
-    property var borderColors: {
-        var defaultColors = [root.mauve, root.blue, root.red, root.mauve];
-        if (!root.musicData || !root.musicData.grad) return defaultColors;
-        
-        var hexRegex = /#[0-9a-fA-F]{6}/g;
-        var matches = root.musicData.grad.match(hexRegex);
-        
-        if (matches && matches.length >= 3) {
-            return [matches[0], matches[1], matches[2], matches[0]]; // Wrap around for looping
+    component MusicButton: Basic.Button {
+        id: control
+        property bool standardDialogButton: false
+        font.family: "JetBrains Mono"
+        font.pixelSize: root.s(12)
+        padding: root.s(10)
+        contentItem: Text {
+            text: control.standardDialogButton
+                ? ({"OK":"ОК", "Cancel":"Отмена", "Close":"Закрыть", "Yes":"Да", "No":"Нет"}[control.text] || control.text)
+                : control.text
+            font: control.font
+            color: !control.enabled ? root.subtext : control.down || control.highlighted ? theme.crust : root.textColor
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
         }
-        return defaultColors;
-    }
-
-    // PROPER EXCEPTION-FREE FIX: Explicit bindings so GradientStop actually repaints
-    property color bc1: borderColors[0] || root.mauve
-    property color bc2: borderColors[1] || root.blue
-    property color bc3: borderColors[2] || root.red
-    property color bc4: borderColors[3] || root.mauve
-
-    property color dynamicTextColor: {
-        if (root.musicData && root.musicData.textColor) {
-            var c = String(root.musicData.textColor).trim();
-            // Securely extract exactly #RRGGBB, ignoring any alpha leak from the shell
-            var match = c.match(/^(#[0-9a-fA-F]{6})/);
-            if (match) return match[1];
-        }
-        return root.text;
-    }
-
-    // --- UTILITIES & OPTIMISTIC UPDATES ---
-    function execCmd(cmdStr) {
-        var safeCmd = cmdStr.replace(/`/g, "\\`");
-        var p = Qt.createQmlObject(`
-            import Quickshell.Io
-            Process {
-                command: ["bash", "-c", \`${safeCmd}\`]
-                running: true
-                onExited: (exitCode) => destroy()
-            }
-        `, root);
-    }
-
-    function applyPresetOptimistically(presetName) {
-        var presets = {
-            "Flat": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            "Bass": [5, 7, 5, 2, 1, 0, 0, 0, 1, 2],
-            "Treble": [-2, -1, 0, 1, 2, 3, 4, 5, 6, 6],
-            "Vocal": [-2, -1, 1, 3, 5, 5, 4, 2, 1, 0],
-            "Pop": [2, 4, 2, 0, 1, 2, 4, 2, 1, 2],
-            "Rock": [5, 4, 2, -1, -2, -1, 2, 4, 5, 6],
-            "Jazz": [3, 3, 1, 1, 1, 1, 2, 1, 2, 3],
-            "Classic": [0, 1, 2, 2, 2, 2, 1, 2, 3, 4]
-        };
-        if (presets[presetName]) {
-            var temp = Object.assign({}, root.eqData);
-            for (var i = 0; i < 10; i++) {
-                temp["b" + (i + 1)] = presets[presetName][i];
-            }
-            temp.preset = presetName;
-            temp.pending = false; 
-            root.eqData = temp; 
-            
-            // Blind the polling process to stop it from fetching old data
-            root.lastEqUpdate = Date.now(); 
-            
-            root.triggerEqLightning();
-            execCmd(`$HOME/.config/hypr/scripts/quickshell/music/equalizer.sh preset ${presetName}`);
-        }
-    }
-
-    // --- DATA POLLING ---
-    Timer {
-        id: seekDebounceTimer
-        interval: 2500 
-        onTriggered: root.userIsSeeking = false
-    }
-
-    Timer {
-        id: playDebounceTimer
-        interval: 1500
-        onTriggered: root.userToggledPlay = false
-    }
-
-    Timer {
-        interval: 500
-        running: true
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: {
-            if (!musicProc.running) musicProc.running = true;
-            if (!eqProc.running) eqProc.running = true;
-        }
-    }
-
-    Process {
-        id: musicProc
-        running: true
-        command: ["bash", "-c", "$HOME/.config/hypr/scripts/quickshell/music/music_info.sh"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                if (this.text) {
-                    var outStr = this.text.trim();
-                    if (outStr.length > 0) {
-                        try { 
-                            var newData = JSON.parse(outStr); 
-                            if (root.userToggledPlay) {
-                                newData.status = root.musicData.status; 
-                            }
-                            root.musicData = newData; 
-                        } catch(e) {}
-                    }
-                }
-            }
-        }
-    }
-
-    Process {
-        id: eqProc
-        running: true
-        command: ["bash", "-c", "$HOME/.config/hypr/scripts/quickshell/music/equalizer.sh get"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                if (this.text) {
-                    // Ignore background data entirely if we recently pushed an optimistic update
-                    if (Date.now() - root.lastEqUpdate < 2000) return;
-
-                    var outStr = this.text.trim();
-                    if (outStr.length > 0) {
-                        try { root.eqData = JSON.parse(outStr); } catch(e) {}
-                    }
-                }
-            }
-        }
-    }
-
-    // --- UI LAYOUT ---
-    Item {
-        id: mainWrapper
-        anchors.fill: parent
-        
-        // Deepened scale effect and introduced a gentle Y-axis translation for the main container
-        scale: 0.92 + (0.08 * root.introMain)
-        opacity: root.introMain
-        transform: Translate { y: root.s(15) * (1 - root.introMain) }
-
-        // OUTER ANIMATED BORDER WITH PROPER CLIPPING
-        Item {
-            anchors.fill: parent
-
-            Shape {
-                id: maskRectOuter
-                anchors.fill: parent
-                visible: false // Hidden because MultiEffect will render it as a mask
-                layer.enabled: true
-                preferredRendererType: Shape.GeometryRenderer // Fixes lag by hardware accelerating the stroke
-
-                property real sw: root.s(6)
-                property real inset: (sw / 2) + root.s(0.5) 
-                property real w: width
-                property real h: height
-                property real r: root.s(14) - inset
-                
-                // Mathematical perimeter
-                property real straightLines: 2 * (w - 2 * inset - 2 * r) + 2 * (h - 2 * inset - 2 * r)
-                property real arcLines: 2 * Math.PI * r
-                property real perimeter: straightLines + arcLines
-
-                property real drawProgress: 0
-
-                NumberAnimation on drawProgress {
-                    id: chargeAnim
-                    from: 0
-                    to: maskRectOuter.perimeter
-                    duration: 1200 // The time it takes to "charge" the whole wick
-                    easing.type: Easing.OutCubic
-                    running: true // Ensure it starts reliably
-                }
-
-                ShapePath {
-                    strokeWidth: maskRectOuter.sw
-                    strokeColor: "black" 
-                    fillColor: "transparent"
-                    capStyle: ShapePath.FlatCap 
-
-                    // QML Shape dash patterns are measured in units of strokeWidth! 
-                    dashPattern: [maskRectOuter.perimeter / maskRectOuter.sw, maskRectOuter.perimeter / maskRectOuter.sw]
-                    dashOffset: (maskRectOuter.perimeter - maskRectOuter.drawProgress) / maskRectOuter.sw
-
-                    // Start exactly at Bottom-Left corner, going UP clockwise
-                    startX: maskRectOuter.inset
-                    startY: maskRectOuter.h - maskRectOuter.inset - maskRectOuter.r
-
-                    // 1. Up to top-left corner
-                    PathLine { x: maskRectOuter.inset; y: maskRectOuter.inset + maskRectOuter.r }
-                    // 2. Arc top-left
-                    PathArc { 
-                        x: maskRectOuter.inset + maskRectOuter.r; y: maskRectOuter.inset 
-                        radiusX: maskRectOuter.r; radiusY: maskRectOuter.r; direction: PathArc.Clockwise 
-                    }
-                    // 3. Right to top-right corner
-                    PathLine { x: maskRectOuter.w - maskRectOuter.inset - maskRectOuter.r; y: maskRectOuter.inset }
-                    // 4. Arc top-right
-                    PathArc { 
-                        x: maskRectOuter.w - maskRectOuter.inset; y: maskRectOuter.inset + maskRectOuter.r 
-                        radiusX: maskRectOuter.r; radiusY: maskRectOuter.r; direction: PathArc.Clockwise 
-                    }
-                    // 5. Down to bottom-right corner
-                    PathLine { x: maskRectOuter.w - maskRectOuter.inset; y: maskRectOuter.h - maskRectOuter.inset - maskRectOuter.r }
-                    // 6. Arc bottom-right
-                    PathArc { 
-                        x: maskRectOuter.w - maskRectOuter.inset - maskRectOuter.r; y: maskRectOuter.h - maskRectOuter.inset 
-                        radiusX: maskRectOuter.r; radiusY: maskRectOuter.r; direction: PathArc.Clockwise 
-                    }
-                    // 7. Left to bottom-left corner
-                    PathLine { x: maskRectOuter.inset + maskRectOuter.r; y: maskRectOuter.h - maskRectOuter.inset }
-                    // 8. Arc bottom-left to finish
-                    PathArc { 
-                        x: maskRectOuter.inset; y: maskRectOuter.h - maskRectOuter.inset - maskRectOuter.r 
-                        radiusX: maskRectOuter.r; radiusY: maskRectOuter.r; direction: PathArc.Clockwise 
-                    }
-                }
-            }
-
-            Item {
-                id: gradContainer
-                anchors.fill: parent
-                visible: false // Hidden for MultiEffect mapping
-                clip: true // Prevents the rotated gradient bounding box from bulging out the sides!
-
-                Rectangle {
-                    width: Math.max(parent.width, parent.height) * 2
-                    height: width
-                    anchors.centerIn: parent
-                    
-                    NumberAnimation on rotation {
-                        from: 0; to: 360; duration: 5000
-                        loops: Animation.Infinite
-                        running: true
-                    }
-
-                    gradient: Gradient {
-                        // FIXED: Using securely unpacked color bindings
-                        GradientStop { position: 0.0; color: root.bc1; Behavior on color { ColorAnimation { duration: 800; easing.type: Easing.InOutQuad } } }
-                        GradientStop { position: 0.33; color: root.bc2; Behavior on color { ColorAnimation { duration: 800; easing.type: Easing.InOutQuad } } }
-                        GradientStop { position: 0.66; color: root.bc3; Behavior on color { ColorAnimation { duration: 800; easing.type: Easing.InOutQuad } } }
-                        GradientStop { position: 1.0; color: root.bc4; Behavior on color { ColorAnimation { duration: 800; easing.type: Easing.InOutQuad } } }
-                    }
-                }
-            }
-
-            MultiEffect {
-                source: gradContainer
-                anchors.fill: parent
-                maskEnabled: true
-                maskSource: maskRectOuter
-            }
-        }
-
-        // INNER WINDOW BOX
-        Rectangle {
-            id: innerBg
-            anchors.fill: parent
-            anchors.margins: root.s(3)
-            color: root.base
+        background: Rectangle {
             radius: root.s(10)
+            color: control.down || control.highlighted ? root.accent : control.hovered ? "#18ffffff" : root.glass
+            border.width: 1
+            border.color: control.highlighted || control.down ? root.accent : root.glassBorder
+            Behavior on color { ColorAnimation { duration: 180 } }
+        }
+    }
 
-            // FIX: This forces the entire background to render as a single hardware texture,
-            // preventing the UI from dragging and causing "shadow boxes" during the StackView transition!
+    component MusicArtwork: Item {
+        id: artwork
+        property alias source: coverImage.source
+        property real cornerRadius: root.s(10)
+        readonly property bool ready: coverImage.status === Image.Ready
+        Image {
+            id: coverImage
+            anchors.fill: parent
+            sourceSize.width: Math.ceil(width * 2); sourceSize.height: Math.ceil(height * 2)
+            fillMode: Image.PreserveAspectCrop
+            visible: false
+        }
+        Rectangle {
+            id: coverMask
+            anchors.fill: parent
+            radius: artwork.cornerRadius
             layer.enabled: true
+            visible: false
+        }
+        MultiEffect {
+            anchors.fill: parent
+            source: coverImage
+            maskEnabled: true
+            maskSource: coverMask
+            visible: artwork.ready
+        }
+    }
 
-            // Provide a perfectly rounded mask for the inner content
+    component MusicLabel: Basic.Label {
+        font.family: "JetBrains Mono"
+        font.pixelSize: root.s(12)
+        color: root.textColor
+    }
+
+    component MusicDialog: Basic.Dialog {
+        id: control
+        implicitWidth: root.s(400)
+        padding: root.s(20)
+        parent: root
+        anchors.centerIn: parent
+        modal: true
+        header: MusicLabel {
+            text: control.title
+            font.pixelSize: root.s(16)
+            font.bold: true
+            padding: root.s(20)
+            bottomPadding: root.s(12)
+            elide: Text.ElideRight
+        }
+        footer: Basic.DialogButtonBox {
+            standardButtons: control.standardButtons
+            alignment: Qt.AlignRight
+            spacing: root.s(8)
+            leftPadding: root.s(20); rightPadding: root.s(20)
+            topPadding: root.s(12); bottomPadding: root.s(20)
+            delegate: MusicButton { standardDialogButton: true }
+            background: Item { }
+        }
+        Overlay.modal: Rectangle { color: "#99000000" }
+        background: Rectangle {
+            radius: root.s(16)
+            color: root.base
+            border.color: root.glassBorder
+            border.width: 1
+        }
+    }
+
+    component MusicIcon: Item {
+        id: icon
+        property alias text: glyph.text
+        property alias font: glyph.font
+        property alias color: glyph.color
+        implicitWidth: font.pixelSize
+        implicitHeight: font.pixelSize
+        TextMetrics { id: metrics; font: glyph.font; text: glyph.text; renderType: glyph.renderType }
+        Text {
+            id: glyph
+            font.family: "Iosevka Nerd Font Propo"
+            font.pixelSize: root.s(16)
+            color: root.textColor
+            // Nerd Font glyphs can extend beyond their advance; center the visible ink.
+            x: (icon.width - metrics.tightBoundingRect.width) / 2 - metrics.tightBoundingRect.x
+            y: (icon.height - metrics.tightBoundingRect.height) / 2 - metrics.tightBoundingRect.y - baselineOffset
+        }
+    }
+
+    component MusicToolTip: Basic.ToolTip {
+        id: tip
+        objectName: "musicToolTip"
+        popupType: Popup.Item
+        delay: 500
+        timeout: 5000
+        padding: root.s(10)
+        horizontalPadding: root.s(12)
+        margins: root.s(8)
+        implicitWidth: Math.min(root.s(280), implicitContentWidth + leftPadding + rightPadding)
+        onAboutToShow: {
+            let anchor = parent.mapToItem(root, 0, 0)
+            x = Math.max(root.s(8) - anchor.x,
+                Math.min((parent.width - width) / 2, root.width - root.s(8) - anchor.x - width))
+            y = anchor.y - height - root.s(8) >= root.s(8) ? -height - root.s(8) : parent.height + root.s(8)
+        }
+        contentItem: Text {
+            text: tip.text
+            textFormat: Text.PlainText
+            font.family: "JetBrains Mono"
+            font.pixelSize: root.s(11)
+            color: root.textColor
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+        background: Rectangle {
+            radius: root.s(10)
+            color: Qt.tint(root.base, Qt.alpha(root.accent, 0.1))
+            border.width: 1
+            border.color: Qt.alpha(root.accent, 0.3)
+        }
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 140 }
+                NumberAnimation { property: "scale"; from: 0.96; to: 1; duration: 140; easing.type: Easing.OutCubic }
+            }
+        }
+        exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100 } }
+    }
+
+    component MusicToolButton: Basic.ToolButton {
+        id: control
+        property string tooltipText: ""
+        implicitWidth: root.s(34)
+        implicitHeight: root.s(34)
+        font.family: "Iosevka Nerd Font Propo"
+        font.pixelSize: root.s(16)
+        padding: 0
+        leftInset: 0; rightInset: 0; topInset: 0; bottomInset: 0
+        hoverEnabled: true
+        contentItem: MusicIcon {
+            text: control.text
+            font: control.font
+            color: control.enabled ? root.textColor : root.subtext
+        }
+        MusicToolTip {
+            parent: control
+            text: control.tooltipText
+            visible: control.hovered && !control.down && control.enabled && text.length > 0 && !trackMenu.visible && !importMenu.visible
+        }
+        background: Rectangle {
+            radius: root.s(10)
+            color: control.down ? Qt.alpha(root.accent, 0.3) : control.hovered ? root.glass : "transparent"
+            border.width: 1
+            border.color: control.hovered || control.visualFocus ? root.glassBorder : "transparent"
+            Behavior on color { ColorAnimation { duration: 180 } }
+        }
+    }
+
+    component MusicMenu: Basic.Menu {
+        id: menu
+        parent: root
+        popupType: Popup.Item
+        width: root.s(270)
+        padding: root.s(6)
+        margins: root.s(8)
+        function openAt(button) {
+            let anchor = button.mapToItem(root, button.width, button.height)
+            x = Math.max(root.s(8), Math.min(anchor.x - width, root.width - width - root.s(8)))
+            y = Math.max(root.s(8), Math.min(anchor.y + root.s(6), root.height - implicitHeight - root.s(8)))
+            open()
+        }
+        background: Rectangle {
+            radius: root.s(14)
+            color: Qt.tint(root.base, Qt.alpha(root.accent, 0.05))
+            border.color: root.glassBorder
+            border.width: 1
+        }
+        enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 140 } }
+        exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100 } }
+    }
+
+    component MusicTextField: Basic.TextField {
+        id: control
+        font.family: "JetBrains Mono"
+        font.pixelSize: root.s(12)
+        color: root.textColor
+        placeholderTextColor: root.subtext
+        selectionColor: root.blue
+        selectedTextColor: root.base
+        leftPadding: root.s(12)
+        rightPadding: root.s(12)
+        topPadding: root.s(10)
+        bottomPadding: root.s(10)
+        background: Rectangle {
+            radius: root.s(10)
+            color: root.glass
+            border.width: 1
+            border.color: control.activeFocus ? root.accent : root.glassBorder
+            Behavior on border.color { ColorAnimation { duration: 180 } }
+        }
+    }
+
+    component MusicComboBox: Basic.ComboBox {
+        id: control
+        font.family: "JetBrains Mono"
+        font.pixelSize: root.s(11)
+        leftPadding: root.s(10)
+        rightPadding: root.s(26)
+        topPadding: root.s(10)
+        bottomPadding: root.s(10)
+        contentItem: Text {
+            leftPadding: root.s(3)
+            text: control.displayText
+            font: control.font
+            color: root.textColor
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        indicator: Text {
+            x: control.width - width - root.s(7)
+            y: (control.height - height) / 2
+            text: "⌄"
+            color: root.mauve
+            font.family: "JetBrains Mono"
+            font.pixelSize: root.s(15)
+        }
+        delegate: Basic.ItemDelegate {
+            width: control.width
+            contentItem: Text {
+                text: modelData
+                font: control.font
+                color: root.textColor
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+            background: Rectangle {
+                radius: root.s(5)
+                color: highlighted ? root.surface2 : hovered ? root.surface1 : root.surface0
+            }
+        }
+        background: Rectangle {
+            radius: root.s(10)
+            color: root.glass
+            border.width: 1
+            border.color: control.activeFocus ? root.accent : root.glassBorder
+            Behavior on border.color { ColorAnimation { duration: 180 } }
+        }
+        popup.background: Rectangle {
+            radius: root.s(12)
+            color: root.base
+            border.color: root.glassBorder
+            border.width: 1
+        }
+    }
+
+    component MusicSlider: Basic.Slider {
+        id: control
+        background: Rectangle {
+            x: control.leftPadding + (control.vertical ? (control.availableWidth - width) / 2 : 0)
+            y: control.topPadding + (control.vertical ? 0 : (control.availableHeight - height) / 2)
+            width: control.vertical ? root.s(4) : control.availableWidth
+            height: control.vertical ? control.availableHeight : root.s(4)
+            radius: root.s(2)
+            color: root.surface2
             Rectangle {
-                id: innerBgMask
-                anchors.fill: parent
-                radius: root.s(10)
-                visible: false
-                
-                // FIX: Masks in MultiEffect strictly require layer.enabled to correctly capture the radius during scaling!
-                layer.enabled: true 
+                y: control.vertical ? control.visualPosition * parent.height : 0
+                width: control.vertical ? parent.width : control.visualPosition * parent.width
+                height: control.vertical ? (1 - control.visualPosition) * parent.height : parent.height
+                radius: parent.radius
+                color: root.accent
             }
-
-            Item {
-                id: bgEffectsLayer
-                anchors.fill: parent
-                
-                // This correctly clamps the blur and orbit circles to the 10px radius corners
-                layer.enabled: true
-                layer.effect: MultiEffect {
-                    maskEnabled: true
-                    maskSource: innerBgMask
-                }
-
-                // LAYER 1: Background Blur (Smooth fade-in)
-                Image {
-                    anchors.fill: parent
-                    source: root.musicData.blur ? "file://" + root.musicData.blur : ""
-                    fillMode: Image.PreserveAspectCrop
-                    
-                    // Fixed: Ensures blur is completely hidden when stopped so the pure base color matches the calendar
-                    opacity: (status === Image.Ready && root.musicData.status !== "Stopped" && root.musicData.status !== "Offline") ? 0.9 : 0.0
-                    Behavior on opacity { NumberAnimation { duration: 800; easing.type: Easing.InOutQuad } }
-                }
-
-                // LAYER 1.5: Flowing Orbits
-                Rectangle {
-                    width: parent.width * 0.8; height: width; radius: width / 2
-                    x: (parent.width / 2 - width / 2) + Math.cos(root.globalOrbitAngle * 2) * root.s(150)
-                    y: (parent.height / 2 - height / 2) + Math.sin(root.globalOrbitAngle * 2) * root.s(100)
-                    
-                    // Fixed: Hides orbits when stopped
-                    opacity: root.musicData.status === "Playing" ? 0.08 : (root.musicData.status === "Paused" ? 0.04 : 0.0)
-                    color: root.musicData.status === "Playing" ? root.mauve : root.surface2
-                    Behavior on color { ColorAnimation { duration: 1000 } }
-                    Behavior on opacity { NumberAnimation { duration: 1000 } }
-                }
-                
-                Rectangle {
-                    width: parent.width * 0.9; height: width; radius: width / 2
-                    x: (parent.width / 2 - width / 2) + Math.sin(root.globalOrbitAngle * 1.5) * root.s(-150)
-                    y: (parent.height / 2 - height / 2) + Math.cos(root.globalOrbitAngle * 1.5) * root.s(-100)
-                    
-                    // Fixed: Hides orbits when stopped
-                    opacity: root.musicData.status === "Playing" ? 0.08 : (root.musicData.status === "Paused" ? 0.02 : 0.0)
-                    color: root.musicData.status === "Playing" ? root.blue : root.surface1
-                    Behavior on color { ColorAnimation { duration: 1000 } }
-                    Behavior on opacity { NumberAnimation { duration: 1000 } }
-                }
-            }
-
-            // LAYER 2: UI Content
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: root.s(20)
-                spacing: 0
-
-                // ==========================================
-                // TOP INFO SECTION
-                // ==========================================
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.s(220)
-                    spacing: root.s(25)
-
-                    // Cover Art Wrapper
-                    Item {
-                        Layout.preferredWidth: root.s(220)
-                        Layout.preferredHeight: root.s(220)
-                        Layout.alignment: Qt.AlignVCenter
-
-                        opacity: root.introCover
-                        // Enhanced 2D drift animation
-                        transform: Translate { x: root.s(-40) * (1 - root.introCover); y: root.s(10) * (1 - root.introCover) }
-
-                        // Elastic response to play/pause state
-                        scale: root.musicData.status === "Playing" ? 1.0 : 0.90
-                        Behavior on scale { NumberAnimation { duration: 800; easing.type: Easing.OutElastic; easing.overshoot: 1.2 } }
-
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: root.s(110)
-                            color: root.surface1
-                            border.width: root.s(4)
-                            border.color: root.musicData.status === "Playing" ? root.mauve : root.overlay0
-                            Behavior on border.color { ColorAnimation { duration: 500 } }
-
-                            // Glow Effect surrounding the thumbnail
-                            Rectangle {
-                                z: -1
-                                anchors.centerIn: parent
-                                width: parent.width + root.s(20)
-                                height: parent.height + root.s(20)
-                                radius: width / 2
-                                color: root.mauve
-                                opacity: root.musicData.status === "Playing" ? 0.5 : 0.0
-                                Behavior on opacity { NumberAnimation { duration: 500 } }
-                                layer.enabled: true
-                                layer.effect: MultiEffect {
-                                    blurEnabled: true
-                                    blurMax: 32
-                                    blur: 1.0
-                                }
-                            }
-
-                            Item {
-                                anchors.fill: parent
-                                anchors.margins: root.s(4)
-                                Image {
-                                    id: artImg
-                                    anchors.fill: parent
-                                    source: root.musicData.artUrl ? "file://" + root.musicData.artUrl : ""
-                                    fillMode: Image.PreserveAspectCrop
-                                    visible: false 
-                                }
-                                Rectangle {
-                                    id: maskRect
-                                    anchors.fill: parent
-                                    radius: width / 2
-                                    visible: false
-                                    layer.enabled: true 
-                                }
-                                MultiEffect {
-                                    anchors.fill: parent
-                                    source: artImg
-                                    maskEnabled: true
-                                    maskSource: maskRect
-                                    opacity: artImg.status === Image.Ready ? 1.0 : 0.0
-                                    Behavior on opacity { NumberAnimation { duration: 800 } }
-                                }
-                                
-                                // NEW: Dimmed slightly by tinting with the primary mauve accent, as requested
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: width / 2
-                                    color: Qt.rgba(root.mauve.r, root.mauve.g, root.mauve.b, 0.2)
-                                    opacity: artImg.status === Image.Ready ? 1.0 : 0.0
-                                    Behavior on opacity { NumberAnimation { duration: 800 } }
-                                }
-
-                                Rectangle {
-                                    width: root.s(40); height: root.s(40)
-                                    radius: root.s(20); color: "#000000"
-                                    opacity: 0.8; anchors.centerIn: parent
-                                }
-                            }
-                            
-                            NumberAnimation on rotation {
-                                from: 0; to: 360; duration: 8000
-                                loops: Animation.Infinite
-                                running: true
-                                paused: root.musicData.status !== "Playing"
-                            }
-                        }
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.alignment: Qt.AlignVCenter
-                        spacing: root.s(15)
-
-                        // TEXT INFO CHUNK
-                        ColumnLayout {
-                            spacing: root.s(6)
-                            opacity: root.introText
-                            transform: Translate { x: root.s(30) * (1 - root.introText) }
-                            
-                            // HARD-LOCKED SEAMLESS INFINITE MARQUEE
-                            Item {
-                                id: titleClipRect
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: root.s(28) 
-                                clip: true
-
-                                // This is the distance between the end of the text and the clone
-                                property int marqueeSpacing: root.s(60)
-
-                                Item {
-                                    id: marqueeContainer
-                                    height: parent.height
-
-                                    Row {
-                                        spacing: titleClipRect.marqueeSpacing
-                                        Text {
-                                            id: titleTextMain
-                                            text: root.musicData.title
-                                            color: root.dynamicTextColor
-                                            font.family: "JetBrains Mono"
-                                            font.pixelSize: root.s(20)
-                                            font.bold: true
-                                            Behavior on color { ColorAnimation { duration: 600 } }
-
-                                            // Only animate if the text is physically wider than our container
-                                            onTextChanged: {
-                                                marqueeContainer.x = 0;
-                                                if (implicitWidth > titleClipRect.width) {
-                                                    titleAnim.restart();
-                                                } else {
-                                                    titleAnim.stop();
-                                                }
-                                            }
-                                        }
-                                        // The clone that creates the seamless endless loop
-                                        Text {
-                                            id: titleTextClone
-                                            text: root.musicData.title
-                                            color: root.dynamicTextColor
-                                            font.family: "JetBrains Mono"
-                                            font.pixelSize: root.s(20)
-                                            font.bold: true
-                                            visible: titleTextMain.implicitWidth > titleClipRect.width
-                                        }
-                                    }
-
-                                    SequentialAnimation on x {
-                                        id: titleAnim
-                                        loops: Animation.Infinite
-                                        running: titleTextMain.implicitWidth > titleClipRect.width
-
-                                        // 1. Stop for a few seconds in the initial position
-                                        PauseAnimation { duration: 3000 }
-                                        
-                                        // 2. Smoothly run left until the clone is exactly where the original started
-                                        NumberAnimation {
-                                            from: 0
-                                            to: -(titleTextMain.implicitWidth + titleClipRect.marqueeSpacing)
-                                            // The duration calculates dynamically to maintain a constant scroll speed
-                                            duration: (titleTextMain.implicitWidth + titleClipRect.marqueeSpacing) * 25
-                                        }
-                                        
-                                        // 3. Instantly snap back to 0 without stopping (creating the seamless loop)
-                                        PropertyAction { target: marqueeContainer; property: "x"; value: 0 }
-                                    }
-                                }
-                            }
-
-                            Text {
-                                text: root.musicData.artist ? "BY " + root.musicData.artist : ""
-                                color: root.subtext0 // Better matugen match
-                                font.family: "JetBrains Mono"
-                                font.pixelSize: root.s(14)
-                                font.bold: true
-                                elide: Text.ElideRight
-                                maximumLineCount: 1 // Strict 1 line
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: root.s(20)
-                            }
-                            RowLayout {
-                                spacing: root.s(10)
-                                Rectangle {
-                                    color: "#1AFFFFFF"
-                                    radius: root.s(4)
-                                    Layout.preferredHeight: root.s(24)
-                                    Layout.preferredWidth: pillContent.width + root.s(20)
-                                    RowLayout {
-                                        id: pillContent
-                                        anchors.centerIn: parent
-                                        spacing: root.s(6)
-                                        Text { text: root.musicData.deviceIcon || "󰓃"; color: root.mauve; font.family: "Iosevka Nerd Font"; font.pixelSize: root.s(14) }
-                                        Text { text: root.musicData.deviceName || "Speaker"; color: root.overlay2; font.family: "JetBrains Mono"; font.pixelSize: root.s(12); font.bold: true }
-                                    }
-                                }
-                                Text {
-                                    text: "VIA " + (root.musicData.source || "Offline")
-                                    color: root.overlay2 // Better matugen match
-                                    font.family: "JetBrains Mono"
-                                    font.pixelSize: root.s(12)
-                                    font.bold: true
-                                    font.italic: true
-                                }
-                            }
-                        }
-
-                        // PROGRESS AREA CHUNK
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: root.s(5)
-                            opacity: root.introControls
-                            transform: Translate { x: root.s(20) * (1 - root.introControls); y: root.s(10) * (1 - root.introControls) }
-
-                            Slider {
-                                id: progBar
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: root.s(20) 
-                                from: 0; to: 100
-
-                                Connections {
-                                    target: root
-                                    function onMusicDataChanged() {
-                                        if (!progBar.pressed && !root.userIsSeeking) {
-                                            if (root.musicData && root.musicData.percent !== undefined) {
-                                                var p = Number(root.musicData.percent);
-                                                if (!isNaN(p)) progBar.value = p;
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Behavior on value {
-                                    enabled: !progBar.pressed && !root.userIsSeeking
-                                    NumberAnimation { duration: 400; easing.type: Easing.OutSine }
-                                }
-
-                                onPressedChanged: {
-                                    if (pressed) {
-                                        root.userIsSeeking = true;
-                                        seekDebounceTimer.stop();
-                                    } else {
-                                        var temp = Object.assign({}, root.musicData);
-                                        temp.percent = value;
-                                        root.musicData = temp;
-
-                                        var safePlayer = root.musicData.playerName ? root.musicData.playerName : "";
-                                        root.execCmd(`$HOME/.config/hypr/scripts/quickshell/music/player_control.sh seek ${value.toFixed(2)} ${root.musicData.length} "${safePlayer}"`);
-                                        
-                                        seekDebounceTimer.restart();
-                                    }
-                                }
-
-                                background: Item {
-                                    x: progBar.leftPadding
-                                    y: progBar.topPadding + (progBar.availableHeight - root.s(12)) / 2
-                                    width: progBar.availableWidth
-                                    height: root.s(12)
-
-                                    // Shadows mimicking the EQ slider background
-                                    Rectangle {
-                                        anchors.fill: parent
-                                        radius: root.s(6)
-                                        // Dynamic tint: surface0 with 70% opacity for a softer dark look
-                                        color: Qt.rgba(root.surface0.r, root.surface0.g, root.surface0.b, 0.7)
-
-                                        layer.enabled: true
-                                        layer.effect: MultiEffect {
-                                            shadowEnabled: true
-                                            shadowColor: "#000000"
-                                            shadowOpacity: 0.9
-                                            shadowBlur: 0.5
-                                            shadowVerticalOffset: 1
-                                        }
-                                    }
-
-                                    // Masked Gradient Fill (Completely redesigned for smooth, light, synergistic palette)
-                                    Item {
-                                        width: progBar.handle.x - progBar.leftPadding + (progBar.handle.width / 2)
-                                        height: parent.height
-                                        
-                                        layer.enabled: true
-                                        layer.effect: MultiEffect {
-                                            maskEnabled: true
-                                            maskSource: sliderFillMask
-                                        }
-
-                                        Rectangle {
-                                            id: sliderFillMask
-                                            width: parent.width
-                                            height: parent.height
-                                            radius: root.s(6)
-                                            visible: false
-                                            layer.enabled: true 
-                                        }
-
-                                        Rectangle {
-                                            width: root.s(2000)
-                                            height: parent.height
-                                            // Sliding the gradient perfectly by exactly half its width (1000px)
-                                            x: -(root.catppuccinFlowOffset * root.s(1000)) 
-                                            gradient: Gradient {
-                                                orientation: Gradient.Horizontal
-                                                // Mathematically precise loops with lighter, cooler colors & theme change support
-                                                GradientStop { position: 0.0000; color: Qt.lighter(root.blue, 1.2); Behavior on color { ColorAnimation { duration: 800 } } }
-                                                GradientStop { position: 0.1666; color: Qt.lighter(root.sapphire, 1.15); Behavior on color { ColorAnimation { duration: 800 } } }
-                                                GradientStop { position: 0.3333; color: Qt.lighter(root.mauve, 1.15); Behavior on color { ColorAnimation { duration: 800 } } }
-                                                GradientStop { position: 0.5000; color: Qt.lighter(root.blue, 1.2); Behavior on color { ColorAnimation { duration: 800 } } }
-                                                GradientStop { position: 0.6666; color: Qt.lighter(root.sapphire, 1.15); Behavior on color { ColorAnimation { duration: 800 } } }
-                                                GradientStop { position: 0.8333; color: Qt.lighter(root.mauve, 1.15); Behavior on color { ColorAnimation { duration: 800 } } }
-                                                GradientStop { position: 1.0000; color: Qt.lighter(root.blue, 1.2); Behavior on color { ColorAnimation { duration: 800 } } }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                handle: Rectangle {
-                                    x: progBar.leftPadding + progBar.visualPosition * (progBar.availableWidth - width)
-                                    y: progBar.topPadding + (progBar.availableHeight - height) / 2
-                                    implicitWidth: root.s(18) 
-                                    implicitHeight: root.s(18)
-                                    width: root.s(18); height: root.s(18)
-                                    radius: root.s(9); color: root.text
-                                    scale: progBar.pressed ? 1.3 : 1.0
-                                    Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutBack } }
-                                }
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Text { text: root.musicData.positionStr || "00:00"; color: root.overlay2; font.family: "JetBrains Mono"; font.bold: true; font.pixelSize: root.s(13) }
-                                Item { Layout.fillWidth: true }
-                                Text { text: root.musicData.lengthStr || "00:00"; color: root.overlay2; font.family: "JetBrains Mono"; font.bold: true; font.pixelSize: root.s(13) }
-                            }
-                        }
-
-                        // MEDIA CONTROLS CHUNK
-                        RowLayout {
-                            Layout.alignment: Qt.AlignHCenter
-                            spacing: root.s(30)
-                            opacity: root.introControls
-                            transform: Translate { y: root.s(20) * (1 - root.introControls) }
-
-                            MouseArea {
-                                width: root.s(30); height: root.s(30)
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.execCmd("playerctl previous")
-                                Text { anchors.centerIn: parent; text: ""; color: parent.pressed ? root.text : root.overlay2; font.family: "Iosevka Nerd Font"; font.pixelSize: root.s(24) }
-                            }
-                            MouseArea {
-                                id: playPauseBtn
-                                width: root.s(50); height: root.s(50)
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    root.userToggledPlay = true;
-                                    playDebounceTimer.restart();
-                                    var temp = Object.assign({}, root.musicData);
-                                    temp.status = (temp.status === "Playing" ? "Paused" : "Playing");
-                                    root.musicData = temp;
-                                    root.execCmd("playerctl play-pause");
-                                }
-
-                                // Fluid Ripple Animation Element
-                                Rectangle {
-                                    id: playPulse
-                                    anchors.centerIn: parent
-                                    width: parent.width
-                                    height: parent.height
-                                    radius: width / 2
-                                    color: root.mauve
-                                    opacity: 0
-                                    scale: 1
-
-                                    NumberAnimation {
-                                        id: playPulseScaleAnim
-                                        target: playPulse
-                                        property: "scale"
-                                        from: 1.0; to: 1.8
-                                        duration: 500
-                                        easing.type: Easing.OutQuart
-                                    }
-                                    NumberAnimation {
-                                        id: playPulseFadeAnim
-                                        target: playPulse
-                                        property: "opacity"
-                                        from: 0.5; to: 0.0
-                                        duration: 500
-                                        easing.type: Easing.OutQuart
-                                    }
-
-                                    function trigger() {
-                                        playPulseScaleAnim.restart();
-                                        playPulseFadeAnim.restart();
-                                    }
-                                }
-
-                                Text { 
-                                    anchors.centerIn: parent
-                                    text: root.musicData.status === "Playing" ? "" : ""
-                                    color: parent.pressed ? root.pink : root.mauve
-                                    font.family: "Iosevka Nerd Font"
-                                    font.pixelSize: root.s(42) 
-                                    scale: parent.pressed ? 0.8 : 1.0
-                                    Behavior on color { ColorAnimation { duration: 150 } }
-                                    Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutBack } }
-                                }
-                            }
-                            MouseArea {
-                                width: root.s(30); height: root.s(30)
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.execCmd("playerctl next")
-                                Text { anchors.centerIn: parent; text: ""; color: parent.pressed ? root.text : root.overlay2; font.family: "Iosevka Nerd Font"; font.pixelSize: root.s(24) }
-                            }
-                        }
-                    }
-                }
-
-                // ==========================================
-                // SEPARATOR
-                // ==========================================
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.s(2)
-                    Layout.topMargin: root.s(20)
-                    Layout.bottomMargin: root.s(20)
-                    color: "#1AFFFFFF"
-                    radius: root.s(1)
-
-                    opacity: root.introSeparator
-                    transform: Translate { y: root.s(15) * (1 - root.introSeparator) }
-                }
-
-                // ==========================================
-                // EQUALIZER
-                // ==========================================
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: root.s(15)
-
-                    // Header Row
-                    RowLayout {
-                        Layout.fillWidth: true
-                        opacity: root.introEqHeader
-                        transform: Translate { y: root.s(15) * (1 - root.introEqHeader) }
-
-                        Text { text: "Equalizer"; color: root.mauve; font.family: "JetBrains Mono"; font.pixelSize: root.s(16); font.bold: true; Layout.fillWidth: true }
-                        
-                        // Redesigned Apply Button
-                        Rectangle {
-                            Layout.preferredHeight: root.s(28)
-                            Layout.preferredWidth: applyTxt.width + root.s(30)
-                            radius: root.s(10)
-                            color: root.eqData.pending ? root.mauve : root.surface1
-                            border.color: root.eqData.pending ? root.mauve : root.surface2
-                            border.width: 1
-                            
-                            Behavior on color { ColorAnimation { duration: 300; easing.type: Easing.OutCubic } }
-                            Behavior on border.color { ColorAnimation { duration: 300; easing.type: Easing.OutCubic } }
-
-                            layer.enabled: root.eqData.pending
-                            layer.effect: MultiEffect {
-                                shadowEnabled: true; shadowColor: root.mauve; shadowOpacity: 0.4; shadowBlur: 0.6
-                            }
-
-                            Text {
-                                id: applyTxt
-                                anchors.centerIn: parent
-                                text: root.eqData.pending ? "Apply" : "Saved"
-                                color: root.eqData.pending ? root.base : root.subtext0
-                                font.family: "JetBrains Mono"
-                                font.pixelSize: root.s(12)
-                                font.bold: true
-                                Behavior on color { ColorAnimation { duration: 300 } }
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: root.eqData.pending ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                onClicked: {
-                                    if (root.eqData.pending) {
-                                        var temp = Object.assign({}, root.eqData);
-                                        temp.pending = false;
-                                        root.eqData = temp;
-                                        
-                                        // Blind the polling process to stop it from fetching old data
-                                        root.lastEqUpdate = Date.now(); 
-                                        
-                                        root.triggerEqLightning();
-                                        root.execCmd("$HOME/.config/hypr/scripts/quickshell/music/equalizer.sh apply");
-                                    }
-                                }
-                            }
-                        }
-                        Text { text: root.eqData.preset || "Flat"; color: root.subtext0; font.family: "JetBrains Mono"; font.pixelSize: root.s(14); font.bold: true; Layout.leftMargin: root.s(15) }
-                    }
-
-                    // Eq Sliders Container with Canvas Lightning Overlay
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: root.s(180)
-
-                        Row {
-                            id: eqSliderRow
-                            anchors.fill: parent
-                            z: 1 // Ensures sliders (and their handles) render over the lightning
-
-                            Repeater {
-                                model: [
-                                    {"idx": 1, "lbl": "31"}, {"idx": 2, "lbl": "63"}, {"idx": 3, "lbl": "125"},
-                                    {"idx": 4, "lbl": "250"}, {"idx": 5, "lbl": "500"}, {"idx": 6, "lbl": "1k"},
-                                    {"idx": 7, "lbl": "2k"}, {"idx": 8, "lbl": "4k"}, {"idx": 9, "lbl": "8k"},
-                                    {"idx": 10, "lbl": "16k"}
-                                ]
-                                delegate: Item {
-                                    id: sliderDelegate
-                                    width: eqSliderRow.width / 10 
-                                    height: eqSliderRow.height
-
-                                    // --- ENHANCED SLIDER CASCADING ANIMATION ---
-                                    opacity: root.introEqSliders
-                                    transform: Translate {
-                                        y: root.s(30) * (1 - root.introEqSliders) + (index * root.s(8) * (1 - root.introEqSliders))
-                                    }
-
-                                    // Mathematical evaluation mapping to the exact timeline of the strike
-                                    property real dist: root.eqLightningProgress - (modelData.idx - 1)
-                                    property real hitPulse: dist >= 0 && dist < 1.0 ? Math.sin((dist) * Math.PI) : 0.0
-                                    
-                                    // Massive Energy Pulses
-                                    property real trackPulse: 0.0
-                                    property real ringPulse: 0.0
-                                    property real flashFade: 0.0
-                                    property bool hasFired: false
-
-                                    onDistChanged: {
-                                        // Reset the fire lock when the animation sweeps past or starts over
-                                        if (dist <= 0.05) {
-                                            hasFired = false;
-                                        } else if (dist > 0.4 && !hasFired) {
-                                            // Trigger strictly once per bolt passing over
-                                            hasFired = true;
-                                            trackPulseAnim.restart();
-                                            ringPulseAnim.restart();
-                                            flashFadeAnim.restart();
-                                        }
-                                    }
-
-                                    SequentialAnimation {
-                                        id: trackPulseAnim
-                                        // Animates the bolt perfectly down the track
-                                        NumberAnimation { target: sliderDelegate; property: "trackPulse"; from: 0.0; to: 1.0; duration: 1000; easing.type: Easing.OutQuart }
-                                    }
-                                    SequentialAnimation {
-                                        id: ringPulseAnim
-                                        // Explodes outward creating a physical shockwave
-                                        NumberAnimation { target: sliderDelegate; property: "ringPulse"; from: 1.0; to: 0.0; duration: 1500; easing.type: Easing.OutExpo }
-                                    }
-                                    SequentialAnimation {
-                                        id: flashFadeAnim
-                                        // Slowly cools the inner track gradient back to normal
-                                        NumberAnimation { target: sliderDelegate; property: "flashFade"; from: 1.0; to: 0.0; duration: 1500; easing.type: Easing.OutSine }
-                                    }
-
-                                    ColumnLayout {
-                                        anchors.fill: parent
-                                        spacing: root.s(5)
-                                        Slider {
-                                            id: eqSlider
-                                            Layout.fillHeight: true
-                                            Layout.alignment: Qt.AlignHCenter
-                                            orientation: Qt.Vertical
-                                            from: -12; to: 12
-                                            stepSize: 1
-
-                                            Connections {
-                                                target: root
-                                                function onEqDataChanged() {
-                                                    if (!eqSlider.pressed) {
-                                                        if (root.eqData && root.eqData["b" + modelData.idx] !== undefined) {
-                                                            var p = Number(root.eqData["b" + modelData.idx]);
-                                                            if (!isNaN(p)) eqSlider.value = p;
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            Behavior on value {
-                                                enabled: !eqSlider.pressed
-                                                NumberAnimation {
-                                                    duration: 350
-                                                    easing.type: Easing.OutQuart
-                                                }
-                                            }
-
-                                            onPressedChanged: {
-                                                if (!pressed) {
-                                                    var temp = Object.assign({}, root.eqData);
-                                                    temp["b" + modelData.idx] = Math.round(value);
-                                                    temp.preset = "Custom";
-                                                    temp.pending = true;
-                                                    root.eqData = temp;
-                                                    
-                                                    // Set lock here too to protect individual slider tweaks
-                                                    root.lastEqUpdate = Date.now();
-                                                    
-                                                    root.execCmd(`$HOME/.config/hypr/scripts/quickshell/music/equalizer.sh set_band ${modelData.idx} ${Math.round(value)}`);
-                                                }
-                                            }
-
-                                            background: Rectangle {
-                                                id: trackBg
-                                                x: eqSlider.leftPadding + (eqSlider.availableWidth - width) / 2
-                                                y: eqSlider.topPadding
-                                                implicitWidth: root.s(10) 
-                                                implicitHeight: root.s(150)
-                                                width: root.s(10); height: eqSlider.availableHeight
-                                                radius: root.s(4); 
-                                                
-                                                // Dynamic tint: surface0 with 70% opacity for a softer dark look
-                                                color: Qt.rgba(root.surface0.r, root.surface0.g, root.surface0.b, 0.7)
-
-                                                layer.enabled: true
-                                                layer.effect: MultiEffect {
-                                                    id: trackEffect
-                                                    shadowEnabled: true
-                                                    shadowColor: "#000000"
-                                                    shadowOpacity: 0.9
-                                                    shadowBlur: 0.5
-                                                    shadowVerticalOffset: 1
-                                                }
-
-                                                // MASSIVE Outer Energy Shockwave Ring 
-                                                Rectangle {
-                                                    z: -1
-                                                    anchors.centerIn: parent
-                                                    width: parent.width + root.s(20) + sliderDelegate.ringPulse * root.s(40)
-                                                    height: parent.height + root.s(20) + sliderDelegate.ringPulse * root.s(60)
-                                                    radius: parent.radius + root.s(10) + sliderDelegate.ringPulse * root.s(20)
-                                                    color: "transparent"
-                                                    border.color: root.mauve
-                                                    border.width: root.s(2) + sliderDelegate.ringPulse * root.s(4)
-                                                    opacity: sliderDelegate.ringPulse * 0.8 * (1.0 - root.eqLightningFade)
-                                                    
-                                                    layer.enabled: true
-                                                    layer.effect: MultiEffect { blurEnabled: true; blurMax: 32; blur: 1.0 }
-                                                }
-
-                                                // The Track Fill Base (FIXED THE SQUARE CORNERS ISSUE)
-                                                Item {
-                                                    width: parent.width
-                                                    height: (1 - eqSlider.visualPosition) * parent.height
-                                                    y: eqSlider.visualPosition * parent.height
-                                                    
-                                                    layer.enabled: true
-                                                    layer.effect: MultiEffect {
-                                                        maskEnabled: true
-                                                        maskSource: eqFillMask
-                                                    }
-
-                                                    Rectangle {
-                                                        id: eqFillMask
-                                                        anchors.fill: parent
-                                                        radius: root.s(4)
-                                                        visible: false
-                                                        layer.enabled: true 
-                                                    }
-
-                                                    Rectangle {
-                                                        anchors.fill: parent
-                                                        color: root.blue
-
-                                                        // Track Override: Changes entire gradient of track
-                                                        Rectangle {
-                                                            anchors.fill: parent
-                                                            opacity: sliderDelegate.flashFade
-                                                            gradient: Gradient {
-                                                                orientation: Gradient.Vertical
-                                                                GradientStop { position: 0.0; color: root.mauve }
-                                                                GradientStop { position: 0.5; color: root.blue }
-                                                                GradientStop { position: 1.0; color: "transparent" }
-                                                            }
-                                                        }
-
-                                                        // The Internal Charging Surge Bolt 
-                                                        Rectangle {
-                                                            width: parent.width
-                                                            height: root.s(80) // Massive physical bolt
-                                                            y: (sliderDelegate.trackPulse * (parent.height + height)) - height
-                                                            opacity: Math.sin(sliderDelegate.trackPulse * Math.PI) * 2.0 * (1.0 - root.eqLightningFade)
-                                                            
-                                                            gradient: Gradient {
-                                                                orientation: Gradient.Vertical
-                                                                GradientStop { position: 0.0; color: "transparent" }
-                                                                GradientStop { position: 0.2; color: root.blue }
-                                                                GradientStop { position: 0.5; color: root.text } // Theme integrated bright center
-                                                                GradientStop { position: 0.8; color: root.mauve }
-                                                                GradientStop { position: 1.0; color: "transparent" }
-                                                            }
-                                                            
-                                                            layer.enabled: true
-                                                            layer.effect: MultiEffect {
-                                                                shadowEnabled: true; shadowColor: root.blue; shadowBlur: 1.0; shadowOpacity: 1.0
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            handle: Rectangle {
-                                                x: eqSlider.leftPadding + (eqSlider.availableWidth - width) / 2
-                                                y: eqSlider.topPadding + eqSlider.visualPosition * (eqSlider.availableHeight - height)
-                                                implicitWidth: root.s(18)
-                                                implicitHeight: root.s(18)
-                                                width: root.s(18); height: root.s(18)
-                                                radius: root.s(9); color: root.text
-
-                                                property var catColors: [root.mauve, root.pink, root.lavender, root.mauve, root.blue]
-
-                                                // Core glow flare that cleanly fades out matching the canvas
-                                                Rectangle {
-                                                    anchors.centerIn: parent
-                                                    width: parent.width + root.s(36) * sliderDelegate.hitPulse // Bigger bloom
-                                                    height: width
-                                                    radius: width / 2
-                                                    color: parent.catColors[index % parent.catColors.length]
-                                                    opacity: sliderDelegate.hitPulse * (1.0 - root.eqLightningFade)
-                                                    layer.enabled: true
-                                                    layer.effect: MultiEffect { blurEnabled: true; blurMax: 32; blur: 1.0 }
-                                                }
-
-                                                // Pop the handle itself slightly as the beam passes
-                                                scale: 1.0 + (sliderDelegate.hitPulse * 0.4 * (1.0 - root.eqLightningFade))
-                                            }
-                                        }
-                                        Text {
-                                            text: modelData.lbl
-                                            color: root.overlay1
-                                            font.family: "JetBrains Mono"
-                                            font.pixelSize: root.s(10)
-                                            font.bold: true
-                                            Layout.alignment: Qt.AlignHCenter
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // --- THE FLUID CANVAS LIGHTNING (Optimized for Realism and multiple waves) ---
-                        Canvas {
-                            id: lightningCanvas
-                            anchors.fill: parent
-                            opacity: 1.0 - root.eqLightningFade
-                            z: 0 // Draw securely behind the sliders
-
-                            // Force hardware FBO backend instead of slow software rendering
-                            renderTarget: Canvas.FramebufferObject 
-
-                            // GPU Layer effect to provide bloom WITHOUT locking up the CPU via ctx.shadowBlur
-                            layer.enabled: true
-                            layer.effect: MultiEffect {
-                                shadowEnabled: true
-                                shadowColor: root.mauve
-                                shadowBlur: 1.0 // 1.0 is max blur in MultiEffect
-                                shadowOpacity: 0.6
-                                shadowVerticalOffset: 0
-                                shadowHorizontalOffset: 0
-                            }
-
-                            Timer {
-                                interval: 16 // ~60fps for silky smooth arcs
-                                running: root.eqLightningFade < 1.0 && root.eqLightningProgress > 0.0
-                                repeat: true
-                                onTriggered: lightningCanvas.requestPaint()
-                            }
-
-                            onPaint: {
-                                var ctx = getContext("2d");
-                                ctx.clearRect(0, 0, width, height);
-
-                                if (root.eqLightningProgress <= 0.0 || root.eqLightningFade >= 1.0) return;
-
-                                var time = Date.now() / 1000;
-                                var maxIdx = root.eqLightningProgress; // 0 to 9
-
-                                ctx.lineJoin = "round";
-                                ctx.lineCap = "round";
-
-                                // Step 1: Map the spatial coordinates of the 10 handles
-                                var pts = [];
-                                for (var i = 1; i <= 10; i++) {
-                                    var val = root.eqData["b" + i] !== undefined ? Number(root.eqData["b" + i]) : 0;
-                                    var norm = 1.0 - ((val + 12) / 24);
-                                    
-                                    // Py uses margins rough mapping to the handles visible track
-                                    var py = root.s(10) + norm * (height - root.s(35)); 
-                                    var px = (i - 0.5) * (width / 10);
-                                    pts.push({ x: px, y: py });
-                                }
-
-                                // Step 2: Draw the multi-wave arcing structure
-                                // Strand 0: Slow erratic mauve glow/wave
-                                // Strand 1: Complex pink glow
-                                // Strand 2: Crackling secondary core
-                                // Strand 3: Hot white center core
-                                for (var s = 0; s < 4; s++) { 
-                                    ctx.beginPath();
-                                    ctx.moveTo(pts[0].x, pts[0].y);
-
-                                    for (var i = 0; i < pts.length - 1; i++) {
-                                        if (i > maxIdx) break; // Stop drawing ahead of current progress
-
-                                        var p1 = pts[i];
-                                        var p2 = pts[i+1];
-
-                                        var fraction = 1.0;
-                                        if (maxIdx < i + 1) {
-                                            fraction = maxIdx - i;
-                                        }
-
-                                        // Subdivision steps create the crackle noise
-                                        var steps = s === 3 ? 6 : 8; // Ultra smooth subdivision, s=3 core has less subdiv for straighter look
-                                        for (var j = 1; j <= steps; j++) {
-                                            var t = j / steps;
-                                            if (t > fraction) t = fraction;
-
-                                            var cx = p1.x + (p2.x - p1.x) * t;
-                                            var cy = p1.y + (p2.y - p1.y) * t;
-
-                                            // Wave calculations: create distinct arcs and noise branching
-                                            var envelope = Math.sin(t * Math.PI);
-
-                                            // s=3 core noise (straightest) to s=0 outer glow noise (most waves)
-                                            var noiseAmpX = s === 3 ? 1.0 : (4 - s) * 4; 
-                                            var noiseAmpY = s === 3 ? 1.0 : (4 - s) * 5; 
-                                            
-                                            // Combine multiple frequencies for complex branching/crackle appearance
-                                            // Glow strands (0, 1) also get a sweeping sine wave applied to create distinct separating waves
-                                            var sepWaveX = (s < 2) ? Math.sin(time * 3 + i + j + s) * root.s(10) * envelope : 0;
-                                            var sepWaveY = (s < 2) ? Math.cos(time * 2.5 + i - j - s) * root.s(15) * envelope : 0;
-
-                                            // Primary erratic crackle noise using high frequency combined sine/cos
-                                            var noiseX = Math.sin(time * (10+s) + i + j) * Math.cos(time * 8 - i + j) * noiseAmpX * envelope * (1 - root.eqLightningFade);
-                                            var noiseY = Math.cos(time * (9-s) + i - j) * Math.sin(time * 7 + i - j) * noiseAmpY * envelope * (1 - root.eqLightningFade);
-
-                                            ctx.lineTo(cx + sepWaveX + noiseX, cy + sepWaveY + noiseY);
-
-                                            if (t === fraction) break;
-                                        }
-                                    }
-
-                                    // Step 3: Theme and render each distinct strand
-                                    if (s === 0) { // Massive Sweeping Outer Glow (Mauve)
-                                        ctx.lineWidth = root.s(20);
-                                        ctx.strokeStyle = root.mauve;
-                                        ctx.globalAlpha = 0.2;
-                                    } else if (s === 1) { // Medium Sweeping Wave (Pink)
-                                        ctx.lineWidth = root.s(8);
-                                        ctx.strokeStyle = root.pink;
-                                        ctx.globalAlpha = 0.45;
-                                    } else if (s === 2) { // Tight erratic core (Lavender)
-                                        ctx.lineWidth = root.s(3.5);
-                                        ctx.strokeStyle = root.lavender;
-                                        ctx.globalAlpha = 0.85;
-                                    } else if (s === 3) { // Pure white straight hot core - heavily transparent
-                                        ctx.lineWidth = root.s(1.0);
-                                        ctx.strokeStyle = "#ffffff";
-                                        ctx.globalAlpha = 0.1;
-                                    }
-
-                                    ctx.stroke();
-                                }
-                            }
-                        }
-                    }
-
-                    // Presets Grid
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: root.s(8)
-                        
-                        opacity: root.introPresets
-                        transform: Translate { y: root.s(20) * (1 - root.introPresets) }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: root.s(10)
-                            Repeater {
-                                model: ["Flat", "Bass", "Treble", "Vocal"]
-                                delegate: PresetButton { name: modelData }
-                            }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: root.s(10)
-                            Repeater {
-                                model: ["Pop", "Rock", "Jazz", "Classic"]
-                                delegate: PresetButton { name: modelData }
-                            }
-                        }
-                    }
-                }
+        }
+        handle: Rectangle {
+            x: control.leftPadding + (control.vertical ? (control.availableWidth - width) / 2 : control.visualPosition * (control.availableWidth - width))
+            y: control.topPadding + (control.vertical ? control.visualPosition * (control.availableHeight - height) : (control.availableHeight - height) / 2)
+            width: root.s(control.hovered || control.pressed ? 16 : 12)
+            height: width
+            radius: width / 2
+            color: control.pressed ? Qt.lighter(root.accent, 1.2) : root.accent
+            border.color: root.base
+            border.width: 2
+            Behavior on width { NumberAnimation { duration: 120 } }
+        }
+    }
+
+    component MusicCheckBox: Basic.CheckBox {
+        id: control
+        font.family: "JetBrains Mono"
+        font.pixelSize: root.s(11)
+        contentItem: Text {
+            text: control.text
+            font: control.font
+            color: control.enabled ? root.textColor : root.subtext
+            verticalAlignment: Text.AlignVCenter
+            leftPadding: control.indicator.width + control.spacing
+        }
+        indicator: Rectangle {
+            implicitWidth: root.s(17)
+            implicitHeight: root.s(17)
+            x: control.leftPadding
+            y: (control.height - height) / 2
+            radius: root.s(5)
+            color: control.checked ? root.mauve : root.base
+            border.color: control.checked ? root.mauve : root.surface2
+            Text {
+                anchors.centerIn: parent
+                text: "✓"
+                color: root.base
+                font.family: "JetBrains Mono"
+                font.pixelSize: root.s(12)
+                visible: control.checked
             }
         }
     }
 
-    // --- HELPER COMPONENT FOR PRESETS ---
-    component PresetButton : Rectangle {
-        property string name: ""
-        Layout.fillWidth: true
-        Layout.preferredHeight: root.s(32)
-        radius: root.s(8)
-        
-        property bool isActivePreset: root.eqData && root.eqData.preset === name
-        property bool isHovered: hoverMa.containsMouse
-
-        color: isActivePreset ? root.mauve : (isHovered ? root.surface1 : "#BF1E1E2E")
-        scale: isHovered && !isActivePreset ? 1.05 : 1.0
-
-        Behavior on color { ColorAnimation { duration: 200 } }
-        Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutBack } }
-
-        Text {
-            anchors.centerIn: parent
-            text: parent.name
-            color: parent.isActivePreset ? root.base : (parent.isHovered ? root.text : root.subtext0)
-            font.family: "JetBrains Mono"
-            font.pixelSize: root.s(12)
-            font.bold: true
-            Behavior on color { ColorAnimation { duration: 200 } }
+    component MusicMenuItem: Basic.MenuItem {
+        id: control
+        property bool destructive: false
+        implicitHeight: root.s(36)
+        padding: root.s(10)
+        leftInset: 0; rightInset: 0; topInset: 0; bottomInset: 0
+        font.family: "JetBrains Mono"
+        font.pixelSize: root.s(12)
+        contentItem: Text {
+            text: control.text
+            font: control.font
+            color: control.destructive ? theme.red : root.textColor
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
         }
+        background: Rectangle {
+            radius: root.s(9)
+            color: control.highlighted || control.hovered ? Qt.alpha(root.accent, 0.14) : "transparent"
+        }
+    }
 
-        MouseArea {
-            id: hoverMa
+    Process {
+        id: bridge
+        command: ["python3", Qt.resolvedUrl("sync_player/service.py").toString().replace("file://", ""), "bridge"]
+        running: true
+        stdinEnabled: true
+        stdout: SplitParser {
+            onRead: data => {
+                try { root.state = Object.assign({}, root.state, JSON.parse(data.trim())) }
+                catch (error) { root.state = Object.assign({}, root.state, {error: "Некорректный ответ музыкального сервиса: " + error}) }
+            }
+        }
+        onExited: (exitCode, exitStatus) => {
+            root.state = Object.assign({}, root.state, {error: "Музыкальный сервис остановился (код " + exitCode + ")"})
+            if (root.shouldRestartBridge) bridgeRestart.start()
+        }
+    }
+    Timer { id: bridgeRestart; interval: 2000; onTriggered: bridge.running = true }
+    Component.onDestruction: {
+        root.shouldRestartBridge = false
+        passwordField.clear()
+    }
+
+    Item {
+        anchors.fill: parent
+        scale: 0.95 + 0.05 * root.introMain
+        opacity: root.introMain
+        transform: Translate { y: root.s(20) * (1 - root.introMain) }
+        Rectangle {
             anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.applyPresetOptimistically(parent.name)
+            radius: root.s(20)
+            color: root.base
+            border.color: root.surface0
+            border.width: 1
+            clip: true
+            Rectangle {
+                width: parent.width * 0.8; height: width; radius: width / 2
+                x: (parent.width - width) / 2 + Math.cos(root.orbitAngle * 2) * root.s(150)
+                y: (parent.height - height) / 2 + Math.sin(root.orbitAngle * 2) * root.s(100)
+                color: root.accent; opacity: 0.06
+            }
+            Rectangle {
+                width: parent.width * 0.9; height: width; radius: width / 2
+                x: (parent.width - width) / 2 + Math.sin(root.orbitAngle * 1.5) * root.s(-150)
+                y: (parent.height - height) / 2 + Math.cos(root.orbitAngle * 1.5) * root.s(-100)
+                color: Qt.lighter(root.accent, 1.3); opacity: 0.04
+            }
+        }
+        ColumnLayout {
+            anchors.fill: parent; anchors.margins: root.s(24); spacing: root.s(14)
+            RowLayout {
+                Layout.fillWidth: true; spacing: root.s(9)
+                Text { text: "\uf001"; font.family: "Iosevka Nerd Font"; font.pixelSize: root.s(16); color: root.accent }
+                MusicLabel { text: "Музыка"; font.pixelSize: root.s(14); font.bold: true; Layout.fillWidth: true }
+                Rectangle { width: root.s(6); height: width; radius: width / 2; color: root.state.account && root.state.account.authenticated ? theme.green : root.subtext }
+                MusicLabel { text: root.state.account && root.state.account.authenticated ? root.state.account.username : "Офлайн"; font.pixelSize: root.s(11); color: root.subtext; Layout.maximumWidth: root.s(180); elide: Text.ElideRight }
+                MusicToolButton { text: "\uf013"; tooltipText: "Настройки"; onClicked: root.page = root.page === "settings" ? "library" : "settings" }
+            }
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: root.s(164)
+                opacity: root.introContent
+                transform: Translate { y: root.s(12) * (1 - root.introContent) }
+                RowLayout {
+                    anchors.fill: parent; spacing: root.s(24)
+                    Item {
+                        Layout.preferredWidth: root.s(144); Layout.preferredHeight: root.s(144)
+                        Rectangle { anchors.centerIn: parent; width: root.s(144); height: width; radius: width / 2; color: Qt.alpha(root.accent, 0.06); border.width: 1; border.color: Qt.alpha(root.accent, 0.2) }
+                        Rectangle {
+                            anchors.centerIn: parent; width: root.s(126); height: width; radius: width / 2
+                            gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: root.accent } GradientStop { position: 1; color: Qt.lighter(root.accent, 1.25) } }
+                            opacity: 0.15
+                        }
+                        Rectangle {
+                            anchors.centerIn: parent; width: root.s(112); height: width; radius: width / 2; color: theme.crust
+                            border.color: Qt.alpha(root.accent, 0.5); border.width: 1
+                            Repeater {
+                                model: 4
+                                Rectangle { required property int index; anchors.centerIn: parent; width: root.s(98 - index * 14); height: width; radius: width / 2; color: "transparent"; border.width: 1; border.color: Qt.alpha(root.accent, 0.12) }
+                            }
+                            MusicArtwork {
+                                id: heroArtwork
+                                anchors.fill: parent
+                                source: root.imageUrl(root.state.current ? root.state.current.art : "")
+                                cornerRadius: width / 2
+                            }
+                            Rectangle {
+                                anchors.centerIn: parent; width: root.s(46); height: width; radius: width / 2
+                                visible: !heroArtwork.ready
+                                color: root.accent
+                                Text { anchors.centerIn: parent; text: "\uf001"; font.family: "Iosevka Nerd Font"; font.pixelSize: root.s(22); color: theme.crust }
+                            }
+                        }
+                        Rectangle {
+                            width: root.s(28); height: width; radius: width / 2
+                            x: parent.width - width; y: parent.height - height - root.s(6)
+                            color: root.accent; border.width: root.s(3); border.color: root.base
+                            Text { anchors.centerIn: parent; text: root.waitingForAudio ? "\uf019" : root.state.status === "Playing" ? "\uf028" : "\uf001"; font.family: "Iosevka Nerd Font"; font.pixelSize: root.s(11); color: theme.crust }
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: root.s(5)
+                        MusicLabel {
+                            text: root.waitingForAudio ? "ЗАГРУЗКА" : root.state.status === "Playing" ? "СЕЙЧАС ИГРАЕТ" : root.state.status === "Paused" ? "НА ПАУЗЕ" : "ВАША МУЗЫКА"
+                            color: root.accent; font.pixelSize: root.s(9); font.letterSpacing: root.s(2)
+                        }
+                        MusicLabel {
+                            text: root.state.current ? (root.state.current.name || "Выберите трек") : "Выберите трек"
+                            font.pixelSize: root.s(20); font.weight: Font.Black
+                            elide: Text.ElideRight; Layout.fillWidth: true
+                        }
+                        MusicLabel {
+                            text: root.waitingForAudio ? root.downloadMessage : root.state.current ? (root.state.current.artist || "Ваша библиотека всегда рядом") : "Ваша библиотека всегда рядом"
+                            color: root.waitingForAudio ? root.accent : root.subtext; font.pixelSize: root.s(12); elide: Text.ElideRight; Layout.fillWidth: true
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: root.s(8)
+                            MusicLabel { visible: !root.waitingForAudio; text: root.formatTime(root.state.position || 0); color: root.subtext; font.pixelSize: root.s(9) }
+                            MusicSlider {
+                                id: progress; visible: !root.waitingForAudio; Layout.fillWidth: true; Layout.preferredHeight: root.s(22)
+                                from: 0; to: Math.max(1, Number(root.state.duration) || 0)
+                                value: root.seeking ? value : Number(root.state.position) || 0
+                                onPressedChanged: { root.seeking = pressed; if (!pressed) root.send("seek", {position:Math.round(value)}) }
+                            }
+                            Basic.ProgressBar {
+                                id: downloadProgress; visible: root.waitingForAudio; Layout.fillWidth: true; Layout.preferredHeight: root.s(22)
+                                from: 0; to: 1; value: root.currentDownload ? Number(root.currentDownload.progress || 0) : 0
+                                background: Rectangle { y: (downloadProgress.height - height) / 2; height: root.s(4); radius: height / 2; color: root.surface2 }
+                                contentItem: Item { Rectangle { anchors.verticalCenter: parent.verticalCenter; height: root.s(4); radius: height / 2; width: parent.width * downloadProgress.visualPosition; color: root.accent } }
+                            }
+                            MusicLabel { visible: !root.waitingForAudio; text: root.formatTime(root.state.duration || 0); color: root.subtext; font.pixelSize: root.s(9) }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: root.s(6)
+                            MusicToolButton { text: "\uf048"; tooltipText: "Предыдущий трек"; onClicked: root.send("previous") }
+                            Basic.Button {
+                                id: playButton
+                                implicitWidth: root.s(42); implicitHeight: root.s(42)
+                                enabled: !(root.waitingForAudio && root.currentDownload.total)
+                                hoverEnabled: true
+                                padding: 0
+                                leftInset: 0; rightInset: 0; topInset: 0; bottomInset: 0
+                                MusicToolTip {
+                                    parent: playButton
+                                    text: root.state.status === "Playing" ? "Пауза" : "Воспроизвести"
+                                    visible: playButton.hovered && !playButton.down && playButton.enabled && !trackMenu.visible && !importMenu.visible
+                                }
+                                scale: down ? 0.93 : hovered ? 1.05 : 1
+                                Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
+                                contentItem: MusicIcon { text: root.waitingForAudio ? "\uf019" : root.state.status === "Playing" ? "\uf04c" : "\uf04b"; color: theme.crust }
+                                background: Rectangle { radius: width / 2; opacity: playButton.enabled ? 1 : 0.5; gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: root.accent } GradientStop { position: 1; color: Qt.lighter(root.accent, 1.25) } } }
+                                onClicked: root.send("toggle")
+                            }
+                            MusicToolButton { text: "\uf051"; tooltipText: "Следующий трек"; onClicked: root.send("next") }
+                            MusicToolButton {
+                                text: root.state.mode === "shuffle" ? "\uf074" : root.state.mode === "repeat_one" ? "\uf01e" : "\uf03a"
+                                tooltipText: root.state.mode === "shuffle" ? "Случайный порядок" : root.state.mode === "repeat_one" ? "Повтор одного" : "По порядку"
+                                onClicked: root.send("mode", {value:root.state.mode === "sequential" ? "shuffle" : root.state.mode === "shuffle" ? "repeat_one" : "sequential"})
+                            }
+                            Item { Layout.fillWidth: true }
+                            MusicToolButton { text: root.state.volume > 0 ? "\uf028" : "\uf026"; tooltipText: "Выключить / включить звук"; onClicked: root.send("mute") }
+                            MusicSlider { Layout.preferredWidth: root.s(70); from: 0; to: 1; value: root.state.volume || 0; onMoved: root.send("volume", {value:value}) }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                id: tabs
+                Layout.fillWidth: true; Layout.preferredHeight: root.s(46)
+                radius: root.s(14); color: root.glass; border.width: 1; border.color: root.glassBorder
+                readonly property int activeIndex: ["library", "playlists", "queue", "history"].indexOf(root.page)
+                Rectangle {
+                    width: (parent.width - root.s(8)) / 4; height: parent.height - root.s(8); y: root.s(4)
+                    x: root.s(4) + Math.max(0, tabs.activeIndex) * width
+                    visible: tabs.activeIndex >= 0; radius: root.s(10)
+                    gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: root.accent } GradientStop { position: 1; color: Qt.lighter(root.accent, 1.15) } }
+                    Behavior on x { NumberAnimation { duration: 450; easing.type: Easing.OutBack; easing.overshoot: 1.1 } }
+                }
+                Row {
+                    anchors.fill: parent; anchors.margins: root.s(4)
+                    Repeater {
+                        model: [{id:"library", label:"Треки", icon:"\uf001"}, {id:"playlists", label:"Плейлисты", icon:"\uf03a"}, {id:"queue", label:"Очередь", icon:"\uf0cb"}, {id:"history", label:"История", icon:"\uf1da"}]
+                        delegate: Item {
+                            required property var modelData
+                            width: (tabs.width - root.s(8)) / 4; height: parent.height
+                            Row {
+                                anchors.centerIn: parent; spacing: root.s(8)
+                                Text { text: modelData.icon; font.family: "Iosevka Nerd Font"; font.pixelSize: root.s(14); color: root.page === modelData.id ? theme.crust : tabMouse.containsMouse ? root.textColor : root.subtext }
+                                MusicLabel { text: modelData.label; font.pixelSize: root.s(11); font.bold: true; color: root.page === modelData.id ? theme.crust : tabMouse.containsMouse ? root.textColor : root.subtext }
+                            }
+                            MouseArea { id: tabMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.page = modelData.id }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: root.s(120)
+                radius: root.s(14); color: "transparent"; clip: true
+                ColumnLayout {
+                    anchors.fill: parent; anchors.margins: 0; spacing: root.s(10)
+                    RowLayout {
+                        Layout.fillWidth: true; Layout.fillHeight: false; visible: root.page === "library"
+                        MusicTextField { Layout.fillWidth: true; Layout.fillHeight: true; placeholderText: "Поиск в библиотеке…"; text: root.searchText; onTextChanged: root.searchText = text }
+                        MusicComboBox {
+                            Layout.preferredWidth: root.s(135)
+                            Layout.fillHeight: true
+                            model: ["Недавние", "Название", "Исполнитель"]
+                            currentIndex: root.sortMode === "title" ? 1 : root.sortMode === "artist" ? 2 : 0
+                            onActivated: index => root.sortMode = ["recent", "title", "artist"][index]
+                        }
+                        MusicButton { Layout.fillHeight: true; text: "+ Импорт"; onClicked: importMenu.openAt(this) }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true; visible: root.page === "playlists"
+                        MusicLabel { text: "Плейлисты"; color: root.textColor; font.bold: true; Layout.fillWidth: true }
+                        MusicButton { text: "+ Создать"; onClicked: createPlaylistDialog.open() }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true; visible: root.page === "playlists"
+                        MusicComboBox {
+                            id: playlistSelector; Layout.fillWidth: true
+                            model: root.playlists().map(p => p.name)
+                            currentIndex: Math.max(0, root.playlists().findIndex(p => p.id === root.selectedPlaylist))
+                            onActivated: index => root.selectedPlaylist = root.playlists()[index] ? root.playlists()[index].id : ""
+                            Component.onCompleted: if (!root.selectedPlaylist && root.playlists().length) root.selectedPlaylist = root.playlists()[0].id
+                        }
+                        MusicButton { text: "Переименовать"; enabled: !!root.selectedPlaylist; onClicked: renamePlaylistDialog.open() }
+                        MusicButton { text: "Удалить"; enabled: !!root.selectedPlaylist; onClicked: deletePlaylistDialog.open() }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true; visible: root.page === "queue"
+                        MusicLabel { text: "Очередь воспроизведения"; color: root.textColor; font.bold: true; Layout.fillWidth: true }
+                        MusicButton { text: "Очистить"; enabled: root.queue().length > 0; onClicked: root.send("queue_clear") }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true; visible: root.page === "history"
+                        MusicLabel { text: "Недавно прослушано"; color: root.textColor; font.bold: true; Layout.fillWidth: true }
+                        MusicButton { text: "Очистить"; onClicked: clearHistoryDialog.open() }
+                    }
+                    ListView {
+                        id: list; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: root.s(8)
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: Basic.ScrollBar { policy: ScrollBar.AsNeeded }
+                        visible: root.page !== "settings"
+                        model: root.page === "library" ? root.filteredTracks()
+                             : root.page === "playlists" ? root.selectedTracks()
+                             : root.page === "queue" ? root.queue()
+                             : root.page === "history" ? (root.state.history || []) : []
+                        delegate: Rectangle {
+                            required property var modelData
+                            required property int index
+                            id: trackRow
+                            readonly property bool isCurrent: !!root.state.current && root.state.current.id === (modelData.track_id || modelData.id)
+                            width: list.width; height: root.s(60); radius: root.s(14)
+                            color: isCurrent ? Qt.alpha(root.accent, 0.16) : rowMouse.containsMouse ? "#0fffffff" : "#05ffffff"
+                            border.width: 1
+                            border.color: isCurrent ? Qt.alpha(root.accent, 0.55) : root.glassBorder
+                            Behavior on color { ColorAnimation { duration: 200 } }
+                            MouseArea {
+                                id: rowMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.playRow(trackRow.modelData, trackRow.index)
+                            }
+                            RowLayout {
+                                anchors.fill: parent; anchors.leftMargin: root.s(10); anchors.rightMargin: root.s(8); spacing: root.s(10)
+                                Rectangle {
+                                    Layout.preferredWidth: root.s(40); Layout.preferredHeight: root.s(40); radius: root.s(10); color: Qt.alpha(root.accent, 0.12)
+                                    MusicArtwork {
+                                        id: rowArtwork
+                                        anchors.fill: parent
+                                        source: root.imageUrl(modelData.art)
+                                    }
+                                    Text { anchors.centerIn: parent; text: trackRow.isCurrent && root.state.status === "Playing" ? "\uf028" : "\uf001"; font.family: "Iosevka Nerd Font"; font.pixelSize: root.s(16); color: root.accent; visible: !rowArtwork.ready }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: root.s(3)
+                                    MusicLabel { text: modelData.name || "Без названия"; color: trackRow.isCurrent ? root.accent : root.textColor; font.bold: trackRow.isCurrent; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    MusicLabel { text: (modelData.artist || "Неизвестный исполнитель") + (modelData.album ? " · " + modelData.album : "") + (root.page === "history" && modelData.played_at ? " · " + Qt.formatDateTime(new Date(Number(modelData.played_at) * 1000), "dd.MM · HH:mm") : ""); color: root.subtext; font.pixelSize: root.s(11); elide: Text.ElideRight; Layout.fillWidth: true }
+                                }
+                                MusicLabel {
+                                    visible: root.page !== "history" && !modelData.available
+                                    readonly property var download: root.downloadFor(modelData.id)
+                                    text: download && download.total ? "↓ " + Math.floor(Number(download.progress || 0) * 100) + "%" : "Облако"
+                                    color: root.mauve; font.pixelSize: root.s(10)
+                                }
+                                MusicLabel { text: root.formatTime(modelData.duration_seconds || modelData.listened_seconds || 0); color: root.subtext; font.pixelSize: root.s(11) }
+                                MusicToolButton {
+                                    text: "\uf04b"
+                                    tooltipText: "Воспроизвести"
+                                    onClicked: root.playRow(modelData, index)
+                                }
+                                MusicToolButton { visible: root.page === "queue"; text: "\uf00d"; tooltipText: "Убрать из очереди"; onClicked: root.send("queue_remove", {index:index}) }
+                                MusicToolButton { objectName: "trackActionsButton"; visible: root.page === "library"; text: "\uf141"; tooltipText: "Действия с треком"; onClicked: trackMenu.openFor(this, modelData) }
+                                MusicToolButton { visible: root.page === "playlists" && !!root.selectedPlaylist; text: "\uf068"; tooltipText: "Убрать из плейлиста"; onClicked: root.send("playlist_remove", {id:root.selectedPlaylist, track_id:modelData.id}) }
+                                MusicToolButton { visible: root.page === "playlists" && !!root.selectedPlaylist; text: "\uf07d"; tooltipText: "Переместить трек"; onClicked: moveTrackDialog.index = index, moveTrackDialog.open() }
+                                MusicToolButton { visible: root.page === "queue"; text: "\uf07d"; tooltipText: "Переместить трек"; onClicked: queueMoveDialog.index = index, queueMoveDialog.open() }
+                            }
+                        }
+                        MusicLabel {
+                            anchors.centerIn: parent; visible: root.page !== "settings" && list.count === 0
+                            text: root.page === "library" ? "Библиотека пуста — импортируйте аудиофайлы"
+                                : root.page === "playlists" ? "Выберите плейлист или создайте новый"
+                                : root.page === "queue" ? "Очередь пуста" : "История пока пуста"
+                            color: root.subtext; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter
+                        }
+                    }
+                    ScrollView {
+                        id: settingsScroll
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        visible: root.page === "settings"
+                        clip: true
+                        contentWidth: availableWidth
+                        ColumnLayout {
+                            width: settingsScroll.availableWidth
+                            spacing: root.s(8)
+                            MusicLabel { text: "Подключение и синхронизация"; color: root.textColor; font.bold: true }
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: root.s(6)
+                                rowSpacing: root.s(4)
+                                    MusicTextField {
+                                    id: serverField
+                                    Layout.fillWidth: true
+                                    placeholderText: "music.gletchick.com:443"
+                                    text: root.state.config ? root.state.config.server : ""
+                                }
+                                    MusicTextField {
+                                    id: deviceField
+                                    Layout.fillWidth: true
+                                    placeholderText: "Имя устройства"
+                                    text: root.state.config ? (root.state.config.device_name || root.state.account.device_name || "") : ""
+                                }
+                                MusicCheckBox { id: tlsCheck; text: "TLS"; checked: !root.state.config || root.state.config.tls }
+                                MusicCheckBox { id: autoDownload; text: "Автозагрузка файлов"; checked: !root.state.config || root.state.config.auto_download }
+                                MusicButton {
+                                    text: "Сохранить настройки"
+                                    onClicked: root.send("settings", {server:serverField.text,tls:tlsCheck.checked,auto_download:autoDownload.checked,device_name:deviceField.text})
+                                }
+                                MusicButton {
+                                    text: root.state.sync && root.state.sync.busy ? "Синхронизация…" : "Синхронизировать"
+                                    enabled: !(root.state.sync && root.state.sync.busy)
+                                    onClicked: root.send("sync")
+                                }
+                            }
+                            Rectangle { Layout.fillWidth: true; height: 1; color: root.surface1 }
+                            MusicLabel {
+                                text: root.state.account && root.state.account.authenticated
+                                      ? "Аккаунт: " + (root.state.account.username || "") : "Вход или регистрация"
+                                color: root.textColor
+                                font.bold: true
+                            }
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: root.s(6)
+                                rowSpacing: root.s(4)
+                                visible: !(root.state.account && root.state.account.authenticated)
+                                MusicTextField { id: userField; Layout.fillWidth: true; placeholderText: "Имя пользователя" }
+                                MusicTextField { id: passwordField; Layout.fillWidth: true; placeholderText: "Пароль"; echoMode: TextInput.Password }
+                                MusicTextField { id: authDeviceField; Layout.fillWidth: true; placeholderText: "Имя устройства" }
+                                MusicCheckBox { text: "Регистрация"; checked: root.registerMode; onToggled: root.registerMode = checked }
+                                MusicButton {
+                                    text: root.registerMode ? "Создать аккаунт" : "Войти"
+                                    onClicked: {
+                                        root.send(root.registerMode ? "register" : "login", {username:userField.text,password:passwordField.text,device_name:authDeviceField.text})
+                                        passwordField.clear()
+                                    }
+                                }
+                                MusicButton { text: "Эквалайзер"; onClicked: eqDialog.open() }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                visible: root.state.account && root.state.account.authenticated
+                                MusicLabel { text: "Управление аккаунтом"; color: root.subtext; Layout.fillWidth: true }
+                                MusicButton { text: "Выйти"; onClicked: logoutDialog.open() }
+                                MusicButton { text: "Эквалайзер"; onClicked: eqDialog.open() }
+                            }
+                            MusicLabel {
+                                text: root.state.sync && root.state.sync.status ? root.state.sync.status : "Синхронизация"
+                                color: root.subtext
+                                wrapMode: Text.Wrap
+                            }
+                            ListView {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Math.min(root.s(112), contentHeight)
+                                clip: true
+                                model: root.state.sync && root.state.sync.conflicts ? root.state.sync.conflicts : []
+                                delegate: RowLayout {
+                                    required property var modelData
+                                    width: ListView.view.width
+                                    MusicLabel { text: "Конфликт: " + (modelData.name || modelData.id || "запись"); color: theme.yellow; Layout.fillWidth: true; elide: Text.ElideRight }
+                                    MusicButton { text: "Моя версия"; onClicked: root.send("resolve_conflict", {kind:modelData.kind || "tracks",id:modelData.id,choice:"local"}) }
+                                    MusicButton { text: "С сервера"; onClicked: root.send("resolve_conflict", {kind:modelData.kind || "tracks",id:modelData.id,choice:"server"}) }
+                                }
+                            }
+                            ListView {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Math.min(root.s(54), contentHeight)
+                                clip: true
+                                orientation: ListView.Horizontal
+                                model: root.state.sync && root.state.sync.downloads ? root.state.sync.downloads : []
+                                delegate: MusicLabel {
+                                    required property var modelData
+                                    text: (modelData.name || modelData.id || "Трек") + ": " + (modelData.status || "")
+                                    color: modelData.status === "failed" ? theme.red : root.subtext
+                                    padding: root.s(5)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                MusicLabel {
+                    Layout.fillWidth: true
+                    text: root.statusMessage || (root.tracks().length + " треков · " + root.tracks().filter(t => t.available).length + " на устройстве")
+                    color: root.state.error || (root.state.sync && root.state.sync.error) ? theme.red : root.subtext
+                    elide: Text.ElideRight; font.pixelSize: root.s(10)
+                }
+                MusicButton { text: root.state.sync && root.state.sync.busy ? "Синхронизация…" : "Синхронизировать"; enabled: !(root.state.sync && root.state.sync.busy); onClicked: root.send("sync") }
+            }
+        }
+    }
+
+    MusicMenu {
+        id: trackMenu
+        objectName: "trackActionsMenu"
+        property var track: ({})
+        function openFor(button, item) {
+            track = Object.assign({}, item)
+            openAt(button)
+        }
+        MusicMenuItem { text: "Добавить в очередь"; onTriggered: root.send("enqueue", {id:trackMenu.track.id}) }
+        MusicMenuItem { text: "Скачать"; onTriggered: root.send("download", {id:trackMenu.track.id}) }
+        MusicMenuItem { text: "Добавить в плейлист…"; onTriggered: addToPlaylistDialog.trackId = trackMenu.track.id, addToPlaylistDialog.open() }
+        MusicMenuItem { text: "Изменить метаданные"; onTriggered: { editTrackDialog.track = trackMenu.track; editTrackDialog.open() } }
+        MusicMenuItem { text: "Удалить трек…"; destructive: true; onTriggered: { deleteTrackDialog.track = trackMenu.track; deleteTrackDialog.open() } }
+    }
+    MusicMenu {
+        id: importMenu
+        objectName: "musicImportMenu"
+        MusicMenuItem { text: "Выбрать аудиофайлы…"; onTriggered: fileDialog.open() }
+        MusicMenuItem { text: "Импортировать папку…"; onTriggered: folderDialog.open() }
+        MusicMenuItem { text: "Импорт из Downloads"; onTriggered: root.send("import", {paths:[Quickshell.env("HOME") + "/Downloads"]}) }
+        MusicMenuItem { text: "Импортировать по URL…"; onTriggered: urlDialog.open() }
+    }
+    FileDialog {
+        id: fileDialog; title: "Выберите аудиофайлы"; fileMode: FileDialog.OpenFiles
+        onAccepted: root.send("import", {paths:selectedFiles.map(f => decodeURIComponent(f.toString().replace(/^file:\/\//, "")))})
+    }
+    FolderDialog {
+        id: folderDialog; title: "Выберите папку с музыкой"
+        onAccepted: root.send("import", {paths:[decodeURIComponent(selectedFolder.toString().replace(/^file:\/\//, ""))]})
+    }
+    MusicDialog {
+        id: createPlaylistDialog; title: "Новый плейлист"; modal: true; standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: MusicTextField { id: newPlaylistName; placeholderText: "Название" }
+        onAccepted: if (newPlaylistName.text.trim()) root.send("playlist_create", {name:newPlaylistName.text.trim()})
+    }
+    MusicDialog {
+        id: renamePlaylistDialog; title: "Переименовать плейлист"; modal: true; standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: MusicTextField { id: renamedPlaylist; text: { let p = root.playlists().find(x => x.id === root.selectedPlaylist); return p ? p.name : "" } }
+        onAccepted: if (renamedPlaylist.text.trim()) root.send("playlist_rename", {id:root.selectedPlaylist,name:renamedPlaylist.text.trim()})
+    }
+    MusicDialog {
+        id: deletePlaylistDialog; title: "Удалить плейлист?"; modal: true; standardButtons: Dialog.Yes | Dialog.No
+        MusicLabel { text: "Плейлист будет удалён." }
+        onAccepted: root.send("playlist_delete", {id:root.selectedPlaylist})
+    }
+    MusicDialog {
+        id: deleteTrackDialog; objectName: "deleteTrackDialog"; property var track: ({}); title: "Удалить трек?"; modal: true; standardButtons: Dialog.Yes | Dialog.No
+        MusicLabel { text: "Удалить «" + (deleteTrackDialog.track.name || "трек") + "» из библиотеки?" }
+        onAccepted: root.send("track_delete", {id:deleteTrackDialog.track.id})
+    }
+    MusicDialog {
+        id: logoutDialog; title: "Выйти из аккаунта?"; modal: true; standardButtons: Dialog.Yes | Dialog.No
+        MusicLabel { text: "Локальная библиотека будет очищена согласно поведению сервиса." }
+        onAccepted: root.send("logout")
+    }
+    MusicDialog {
+        id: clearHistoryDialog; title: "Очистить историю?"; modal: true; standardButtons: Dialog.Yes | Dialog.No
+        MusicLabel { text: "История прослушивания будет удалена." }
+        onAccepted: root.send("history_clear")
+    }
+    MusicDialog {
+        id: urlDialog; objectName: "urlDialog"; title: "Импорт по URL"; modal: true; standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: ColumnLayout {
+            MusicTextField { id: urlInput; Layout.preferredWidth: root.s(340); placeholderText: "URL аудио" }
+            MusicTextField { id: urlName; placeholderText: "Название" }
+            MusicTextField { id: urlArtist; placeholderText: "Исполнитель" }
+            MusicTextField { id: urlAlbum; placeholderText: "Альбом (необязательно)" }
+        }
+        onAccepted: root.send("import_url", {url:urlInput.text,name:urlName.text,artist:urlArtist.text,album:urlAlbum.text})
+    }
+    MusicDialog {
+        id: editTrackDialog; property var track: ({}); title: "Метаданные трека"; modal: true; standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: ColumnLayout {
+            MusicTextField { id: editName; placeholderText: "Название"; text: editTrackDialog.track.name || "" }
+            MusicTextField { id: editArtist; placeholderText: "Исполнитель"; text: editTrackDialog.track.artist || "" }
+            MusicTextField { id: editAlbum; placeholderText: "Альбом"; text: editTrackDialog.track.album || "" }
+        }
+        onAccepted: root.send("track_update", {id:editTrackDialog.track.id,name:editName.text,artist:editArtist.text,album:editAlbum.text})
+    }
+    MusicDialog {
+        id: addToPlaylistDialog; property string trackId: ""; title: "Добавить в плейлист"; modal: true; standardButtons: Dialog.Cancel
+        contentItem: ColumnLayout {
+            Repeater {
+                model: root.playlists()
+                delegate: MusicButton {
+                    required property var modelData
+                    text: modelData.name
+                    onClicked: { root.send("playlist_add", {id:modelData.id,track_id:addToPlaylistDialog.trackId}); addToPlaylistDialog.close() }
+                }
+            }
+        }
+    }
+    MusicDialog {
+        id: moveTrackDialog; property int index: 0; title: "Переместить трек"; modal: true; standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: SpinBox { id: playlistMoveTarget; from: 0; to: Math.max(0,root.selectedTracks().length-1); value: moveTrackDialog.index }
+        onAccepted: root.send("playlist_move", {id:root.selectedPlaylist,index:moveTrackDialog.index,to:playlistMoveTarget.value})
+    }
+    MusicDialog {
+        id: queueMoveDialog; property int index: 0; title: "Переместить в очередь"; modal: true; standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: SpinBox { id: queueMoveTarget; from: 0; to: Math.max(0,root.queue().length-1); value: queueMoveDialog.index }
+        onAccepted: root.send("queue_move", {index:queueMoveDialog.index,to:queueMoveTarget.value})
+    }
+    MusicDialog {
+        id: eqDialog; objectName: "eqDialog"; title: "Эквалайзер"
+        width: root.s(560); height: root.s(350); standardButtons: Dialog.Close
+        contentItem: ColumnLayout {
+            spacing: root.s(12)
+            Row {
+                Layout.fillWidth: true; Layout.fillHeight: true
+                Repeater {
+                    model: ["32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
+                    delegate: ColumnLayout {
+                        required property int index
+                        required property string modelData
+                        width: parent.width / 10; height: parent.height
+                        spacing: root.s(8)
+                        MusicLabel { text: bandSlider.value.toFixed(0); color: root.accent; font.pixelSize: root.s(10); Layout.alignment: Qt.AlignHCenter }
+                        MusicSlider {
+                            id: bandSlider
+                            Layout.fillHeight: true; Layout.alignment: Qt.AlignHCenter
+                            implicitWidth: root.s(28)
+                            orientation: Qt.Vertical; from: -12; to: 12
+                            value: root.state.equalizer && root.state.equalizer[index] !== undefined ? root.state.equalizer[index] : 0
+                            onMoved: {
+                                let bands = root.state.equalizer ? root.state.equalizer.slice() : [0,0,0,0,0,0,0,0,0,0]
+                                bands[index] = value
+                                root.send("equalizer", {bands:bands})
+                            }
+                        }
+                        MusicLabel { text: modelData; color: root.subtext; font.pixelSize: root.s(10); Layout.alignment: Qt.AlignHCenter }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                MusicLabel { text: "Частота, Гц · усиление от −12 до +12 дБ"; color: root.subtext; font.pixelSize: root.s(10); Layout.fillWidth: true }
+                MusicButton { text: "Сбросить"; onClicked: root.send("equalizer", {bands:[0,0,0,0,0,0,0,0,0,0]}) }
+            }
         }
     }
 }

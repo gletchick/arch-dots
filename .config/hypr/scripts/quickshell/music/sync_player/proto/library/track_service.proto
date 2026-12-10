@@ -1,0 +1,79 @@
+syntax = "proto3";
+
+package com.gletchick.library;
+
+import "google/protobuf/empty.proto";
+import "library/track.proto";
+
+option java_package = "com.gletchick.libraryservice.generated";
+option java_multiple_files = true;
+
+service TrackService {
+  rpc CreateTrack(CreateTrackRequest) returns (TrackProto);
+  rpc UpdateTrack(UpdateTrackRequest) returns (TrackProto);
+  rpc UploadTrack(stream UploadTrackRequest) returns (TrackProto);
+  rpc ImportTrackFromUrl(ImportTrackFromUrlRequest) returns (TrackProto);
+  rpc GetTrack(GetTrackRequest) returns (TrackProto);
+  rpc ListTracks(google.protobuf.Empty) returns (ListTracksResponse);
+  rpc DownloadTrack(DownloadTrackRequest) returns (stream DownloadTrackResponse);
+  rpc DeleteTrack(DeleteTrackRequest) returns (google.protobuf.Empty);
+}
+
+message CreateTrackRequest {
+  string track_id = 1;
+  TrackMetadata metadata = 2;
+  string operation_id = 3;
+}
+
+message UpdateTrackRequest {
+  string track_id = 1;
+  TrackMetadata metadata = 2;
+  optional int32 expected_version = 3;
+  string operation_id = 4;
+}
+
+message UploadTrackRequest {
+  oneof payload {
+    string track_id = 1;
+    bytes chunk = 2;
+  }
+}
+
+message ImportTrackFromUrlRequest {
+  string url = 1;
+  TrackMetadata metadata = 2;
+  string operation_id = 3;
+  string track_id = 4;
+}
+
+message GetTrackRequest {
+  string track_id = 1;
+}
+
+message ListTracksResponse {
+  repeated TrackProto tracks = 1;
+}
+
+message DownloadTrackRequest {
+  string track_id = 1;
+}
+
+message DownloadTrackResponse {
+  oneof payload {
+    TrackFileMetadata metadata = 1;
+    bytes chunk = 2;
+  }
+}
+
+message TrackFileMetadata {
+  string file_name = 1;
+  string content_type = 2;
+  int64 size_bytes = 3;
+  string sha256 = 4;
+}
+
+message DeleteTrackRequest {
+  string track_id = 1;
+  optional int32 expected_version = 2;
+  string operation_id = 3;
+}

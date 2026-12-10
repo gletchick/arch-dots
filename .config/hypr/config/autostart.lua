@@ -1,8 +1,9 @@
 -- Generated from settings.json.
 hl.on("hyprland.start", function()
     hl.exec_cmd("systemctl --user start hyprpolkitagent")
-    hl.exec_cmd("awww-daemon")
+    hl.exec_cmd("python3 ~/.config/hypr/scripts/wallpaper_startup_probe.py")
     hl.exec_cmd("hypridle")
+    hl.exec_cmd("quickshell -p ~/.config/hypr/scripts/quickshell/TopBar.qml")
     hl.exec_cmd("quickshell -p ~/.config/hypr/scripts/quickshell/Shell.qml")
     hl.exec_cmd("~/.config/hypr/scripts/quickshell/focustime/launch_daemon.sh")
     hl.exec_cmd("~/.config/hypr/scripts/init.sh")

@@ -15,6 +15,12 @@ Older panels may still download the upstream installer. Run the command above on
 #### email: ilyamiro.work@gmail.com
 
 
+### Системный музыкальный плеер
+
+`Super+Q` открывает Music Sync непосредственно в Quickshell. Библиотека,
+плейлисты и синхронизация работают через фоновый Python/mpv-сервис.
+Установка, вход и проверки описаны в [README-MUSIC.md](README-MUSIC.md).
+
 ### Синхронизация Codex CLI
 
 `codex-sync` устанавливается в `~/.local/bin` при каждой установке/обновлении,

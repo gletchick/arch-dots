@@ -1,0 +1,15 @@
+[Unit]
+Description=Quickshell Music Sync player
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %E/hypr/scripts/quickshell/music/sync_player/service.py daemon
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+UMask=0077
+
+[Install]
+WantedBy=graphical-session.target
